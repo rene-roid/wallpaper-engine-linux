@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpaper Engine (Linux)
+Comment=Choose a Wallpaper Engine wallpaper for each screen
+Exec=wallpaper-engine-linux
+Icon=preferences-desktop-wallpaper
+Categories=Settings;
+Keywords=wallpaper;background;desktop;workshop;fondo;

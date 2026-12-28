@@ -22,3 +22,6 @@ qt_add_translations(wallpaper-engine-linux TS_FILES i18n/es.ts RESOURCE_PREFIX /
 
 qt_add_executable(test-wel EXCLUDE_FROM_ALL test.cpp core.cpp workshop.cpp)
 target_link_libraries(test-wel PRIVATE Qt6::Gui Qt6::DBus ${CMAKE_DL_LIBS})
+
+install(TARGETS wallpaper-engine-linux)
+install(FILES wallpaper-engine-linux.desktop DESTINATION share/applications)

@@ -1,0 +1,55 @@
+# Pushing a tag such as v1.2.3 builds the package and publishes the release.
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    permissions:
+      contents: write
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel git github-cli
+      - uses: actions/checkout@v7
+      - name: Build the package
+        run: |
+          [[ $GITHUB_REF_TYPE != tag ]] || sed -i "s/^pkgver=.*/pkgver=${GITHUB_REF_NAME#v}/" packaging/PKGBUILD
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/builder
+          chown -R builder .
+          cd packaging
+          sudo -u builder makepkg -s --noconfirm
+        shell: bash
+      - name: Test
+        run: |
+          sudo -u builder ninja -C build/app test-wel
+          build/app/test-wel
+          pacman -U --noconfirm packaging/*.pkg.tar.zst
+          ! ldd /usr/bin/wallpaper-engine-linux /usr/lib/qt6/qml/com/github/captsilver/wallpaperEngineKde/*.so | grep 'not found'
+        shell: bash
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv packaging/*.pkg.tar.zst wallpaper-engine-linux-x86_64.pkg.tar.zst
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file packaging/release-notes.md \
+            wallpaper-engine-linux-x86_64.pkg.tar.zst
+        shell: bash
+
+  fedora:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - run: dnf install -y git
+      - uses: actions/checkout@v7
+      - name: Build from source
+        run: |
+          packaging/fedora-deps.sh
+          ./install.sh --build
+          ninja -C build/app test-wel
+          build/app/test-wel
+        shell: bash

@@ -1,0 +1,29 @@
+# Built from this checkout: cd packaging && makepkg -s
+pkgname=wallpaper-engine-linux
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Use your Wallpaper Engine wallpapers on KDE Plasma 6, with a library app and a Workshop browser"
+arch=(x86_64)
+url=https://github.com/rene-roid/wallpaper-engine-linux
+license=(GPL-2.0-only)
+depends=(plasma-workspace plasma5support kwindowsystem libplasma plasma-activities
+    kconfig kconfigwidgets kcoreaddons kcrash kglobalaccel kguiaddons ki18n knotifications kwidgetsaddons kcolorscheme kxmlgui
+    qt6-base qt6-declarative qt6-positioning qt6-webchannel qt6-webengine
+    mpv lz4 freetype2 fontconfig libpulse libglvnd mesa vulkan-icd-loader)
+makedepends=(git cmake ninja clang lld qt6-tools qt6-websockets extra-cmake-modules vulkan-headers)
+optdepends=('steam: get wallpapers from the Workshop')
+# They install the same Plasma plugin.
+conflicts=(wallpaper-engine-kde-plugin wallpaper-engine-kde-plugin-new-fork wallpaper-engine-kde-plugin-git
+    plasma6-wallpapers-wallpaper-engine-git)
+options=(!buildflags !lto !debug)
+
+build() {
+    "$startdir/../install.sh" --build
+}
+
+package() {
+    cp -r "$startdir/../build/stage/usr" "$pkgdir/"
+    install -d "$pkgdir/usr/share/licenses"
+    mv "$pkgdir/usr/share/wek/licenses" "$pkgdir/usr/share/licenses/$pkgname"
+    rmdir "$pkgdir/usr/share/wek"
+}

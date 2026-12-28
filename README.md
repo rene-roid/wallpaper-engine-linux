@@ -1,48 +1,87 @@
-# Wallpaper Engine for KDE Plasma 6, without Proton
+# Wallpaper Engine for Linux
 
-A library app for the wallpapers Steam's Wallpaper Engine has downloaded: pick one for each screen, place it,
-tune it, and find new ones in the Workshop.
+An app to use your [Wallpaper Engine](https://store.steampowered.com/app/431960/Wallpaper_Engine) wallpapers on Linux,
+without Proton. It shows the ones Steam has downloaded, puts them on your desktop, and finds new ones in the Workshop.
 
-Plasma draws them with [CaptSilver/wallpaper-engine-kde-plugin](https://github.com/CaptSilver/wallpaper-engine-kde-plugin)
-(scenes: Vulkan, video: mpv, web: QtWebEngine), pinned to a commit and fixed by `patches/`.
-The app in `app/` is C++ and Qt 6. It only reads the Steam folder.
+- A different wallpaper on each screen, or the same on all of them. They come back when you log in.
+- Scene, video and web wallpapers, with their own options, sound and mouse effects.
+- Zoom, move and fit each wallpaper to your screen.
+- Search the Workshop, download and remove wallpapers without leaving the app.
+- Favorites, with automatic rotation.
+- English and Spanish, light and dark.
 
-- **Install or update:** `./install.sh`. Everything goes in your home folder, no root. The panel restarts once.
-- **Open:** application menu → "Wallpaper Engine (Linux)".
-- **Back to the wallpapers you had:** Settings → Maintenance → Restore, or `wallpaper-engine-linux --restore`.
-- **Uninstall:** `./uninstall.sh` (`--all` also deletes favorites, settings and backups).
+## Does it work on my system?
 
-Terminal: `wallpaper-engine-linux --list | --screens | --screen HDMI-A-1 --set ID`.
+It depends on the desktop, not on the distribution: **you need KDE Plasma 6**. It does not work on GNOME, Hyprland,
+XFCE or other desktops, because Plasma is what draws the wallpapers.
 
-If a large Qt or Plasma update leaves the wallpaper black, delete `build/out` and run `./install.sh` again.
+| System | |
+|---|---|
+| CachyOS, Plasma 6 on Wayland | Made and used here |
+| Arch and others based on it, with Plasma 6 | Ready-made package |
+| Fedora with Plasma 6 | Builds from source; not tried on a real desktop |
+| Other distributions with Plasma 6 and Qt 6.9 or later | Should build from source; not tried |
 
-Settings and the backup of the original Plasma config are in `~/.config/wallpaper-engine-linux/`.
-Options of each wallpaper are in `~/.config/wekde/wallpaper/`.
+You also need Steam with Wallpaper Engine bought and installed, and a graphics card with Vulkan.
 
-## Workshop
+## Install
 
-The Workshop tab reads Steam's public page, so searching needs no account. That page leaves out most mature wallpapers:
-with "Mature" ticked, the search goes through the running Steam client and shows everything your account can see.
-"Download" subscribes through the Steam client too, and Steam does the downloading. Both use the `libsteam_api.so` of any
-Linux game you have installed, and Steam shows Wallpaper Engine as running for a moment.
-If Valve changes that page, the tab says so and `parse()` in `app/workshop.cpp` needs an update. The library keeps working.
+### CachyOS and Arch
 
-"Remove" cancels the subscription the same way, and Steam deletes the files. It only works for Workshop wallpapers.
-A screen that was showing it goes back to the wallpaper it had before.
+1. Download `wallpaper-engine-linux-x86_64.pkg.tar.zst` from the
+   [latest release](https://github.com/rene-roid/wallpaper-engine-linux/releases/latest).
+2. Install it:
 
-## Limits
+   ```sh
+   sudo pacman -U ~/Downloads/wallpaper-engine-linux-x86_64.pkg.tar.zst
+   ```
 
-- No editor and no "application" wallpapers. Playlists: only rotating the favorites.
-- Cursor effects work while the pointer is over the desktop. Wayland hides it when it is over other windows.
-- Zoom and position do not apply to videos played with Qt Multimedia instead of mpv.
-- 3401065964 looks slightly paler than the original.
-- 1081733658 stays black until its modules are turned on in Properties; its author ships it that way.
-- Big scenes take up to 8 s the first time (3441873795 is the slowest).
+3. Open **Wallpaper Engine (Linux)** from the application menu, pick a screen, pick a wallpaper. That's it.
+
+To update, do the same with the new release, then log out and back in.
+
+### Other distributions
+
+Build it from source. It takes a few minutes and everything goes in your home folder:
+
+```sh
+git clone https://github.com/rene-roid/wallpaper-engine-linux
+cd wallpaper-engine-linux
+sudo ./packaging/fedora-deps.sh   # only on Fedora; elsewhere, install the equivalent packages
+./install.sh
+```
+
+The panel restarts once at the end. To update: `git pull && ./install.sh`.
+Use one way or the other: run `./uninstall.sh` before switching to the package.
+
+## Uninstall
+
+This puts back the wallpapers you had before.
+
+- Package: `wallpaper-engine-linux --restore`, then `sudo pacman -R wallpaper-engine-linux`
+- From source: `./uninstall.sh` (`--all` also deletes favorites, settings and backups)
+
+## Good to know
+
+- Downloading and removing wallpapers goes through Steam, so it must be open. It also needs any Linux game that ships
+  `libsteam_api.so`. Steam shows Wallpaper Engine as running for a moment.
+- The app only reads the Steam folder; it never changes your wallpapers.
+- There is no wallpaper editor, and wallpapers of the "application" type do not work.
+- Large scenes can take a few seconds to appear the first time.
+- If a big Plasma or Qt update leaves the wallpaper black, install the latest release again. From source, delete
+  `build/out` and run `./install.sh`.
+- Settings are in `~/.config/wallpaper-engine-linux/`.
+- Terminal: `wallpaper-engine-linux --list | --screens | --screen NAME --set ID | --restore`.
 
 ## Development
+
+The app in `app/` is C++ and Qt 6. The wallpapers are drawn by
+[CaptSilver/wallpaper-engine-kde-plugin](https://github.com/CaptSilver/wallpaper-engine-kde-plugin) (GPL-2.0), pinned to
+a commit and fixed by `patches/`.
 
 - Test: `ninja -C build/app test-wel && build/app/test-wel`
 - Logs: `journalctl --user -u plasma-plasmashell -f`
 - Translations: `/usr/lib/qt6/bin/lupdate -no-obsolete -locations none app -extensions qml,cpp,hpp -ts app/i18n/es.ts`
 - Engine changes: edit `build/src`, then save them to `patches/` with `git diff` (`git add -N` new files first)
   before running `install.sh`, which resets that tree.
+- Release: `git tag v1.2.3 && git push origin v1.2.3`. GitHub Actions builds the package and publishes it.
