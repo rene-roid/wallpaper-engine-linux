@@ -121,7 +121,7 @@ ColumnLayout {
         Keys.onReturnPressed: if (root.win.list[currentIndex]) root.win.choose(root.win.list[currentIndex].id)
         Keys.onSpacePressed: if (root.win.list[currentIndex]) root.win.current = root.win.list[currentIndex].id
         onContentYChanged: if (root.win.exploring && contentY + 5 * height > contentHeight && !explorer.error) explorer.more()
-        Parts.Wheel { id: wheel; view: grid; step: Math.min(grid.cellHeight * 2.25, grid.height * .8) }
+        Parts.Wheel { id: wheel; view: grid; step: Math.min(grid.cellHeight * 1.5, grid.height * .8) }
 
         delegate: Item {
             id: cell

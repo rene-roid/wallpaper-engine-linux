@@ -46,7 +46,7 @@ QtObject {
     component Wheel: WheelHandler {
         id: wheel
         required property Flickable view
-        property real step: 170
+        property real step: 200
         readonly property NumberAnimation glide: NumberAnimation {
             target: wheel.view; property: "contentY"; duration: 160; easing.type: Easing.OutCubic
         }
@@ -55,7 +55,8 @@ QtObject {
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onWheel: e => {
             const speed = Style.ui.scrollSpeed;
-            if (e.pixelDelta.y && e.device.type === PointerDevice.TouchPad) { jump(view.contentY - e.pixelDelta.y * 1.5 * speed); return; }
+            // On Wayland every wheel claims to be a touchpad; only a real one tells when the gesture starts and ends.
+            if (e.phase !== Qt.NoScrollPhase) { jump(view.contentY - e.pixelDelta.y * 1.5 * speed); return; }
             glide.to = bounded((glide.running ? glide.to : view.contentY)
                                - e.angleDelta.y / 120 * step * speed * Application.styleHints.wheelScrollLines / 3);
             glide.restart();
