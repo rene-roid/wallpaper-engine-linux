@@ -18,8 +18,7 @@ ApplicationWindow {
     readonly property bool detailsDocked: width >= 820
     readonly property bool narrow: width < 820
 
-    property string page: "library"                 // library, workshop or settings
-    property bool exploring: false                  // which of the two lists is loaded
+    property bool exploring: false                  // Workshop tab, or else the library
     readonly property var defaultHidden: exploring ? { "rating:Mature": true } : {}
     property var views: ({
         library: { hidden: {}, tag: "", favorites: false, sort: "title" },
@@ -31,7 +30,7 @@ ApplicationWindow {
     property var visits: ({ library: { text: "", y: 0 }, workshop: { text: "", y: 0 } })
     readonly property alias searchText: search.text
 
-    property var items: JSON.parse(backend.items)
+    property var items: JSON.parse(backend.items).map((i, n) => { i.rank = n; return i; })   // sorted by name
     property var found: JSON.parse(explorer.items)
     readonly property var owned: items.reduce((o, i) => { o[i.id] = true; return o; }, {})
     readonly property var screens: backend.screens
@@ -57,8 +56,13 @@ ApplicationWindow {
             && (!v.tag || i.tags.includes(v.tag))
             && (!v.favorites || backend.favorites.includes(i.id))
             && words.every(w => (i.title + " " + i.id + " " + i.tags.join(" ")).toLowerCase().includes(w)));
-        if (v.sort === "recent") list.sort((a, b) => b.mtime - a.mtime);
-        if (v.sort === "type") list.sort((a, b) => a.type.localeCompare(b.type));
+        // Equal items need the rank: QML does not keep their order.
+        if (v.sort === "recent") list.sort((a, b) => b.added - a.added || a.rank - b.rank);
+        if (v.sort === "favorited") {   // favorites are kept in the order they were added
+            const order = backend.favorites.reduce((o, id, n) => { o[id] = n + 1; return o; }, {});
+            list.sort((a, b) => (order[b.id] || 0) - (order[a.id] || 0) || a.rank - b.rank);
+        }
+        if (v.sort === "type") list.sort((a, b) => a.type.localeCompare(b.type) || a.rank - b.rank);
         return list;
     }
 
@@ -80,13 +84,12 @@ ApplicationWindow {
         else if (Style.ui.applyOnClick) apply(wid);
     }
     function open(name) {
-        page = name;
+        const next = name === "workshop";
+        if (next === exploring) return;
         backend.setUi("page", name);
-        const next = name === "settings" ? exploring : name === "workshop";
-        if (next === exploring) { if (exploring && page === "workshop") query(); return; }
         visits[exploring ? "workshop" : "library"] = { text: search.text, y: gallery.grid.contentY };
         exploring = next;
-        const visit = visits[name];
+        const visit = visits[exploring ? "workshop" : "library"];
         search.text = visit.text;
         gallery.sync(); gallery.jump(visit.y);
         if (exploring) query();
@@ -100,6 +103,10 @@ ApplicationWindow {
         const s = screens.find(x => x.screen === n);
         if (s && s.id) current = s.id;
     }
+    function openSettings() {
+        settings.active = true;
+        settings.item.raise(); settings.item.requestActivate();
+    }
     function openFilters() { filtersDrawer.open(); }
     function openDetails() { detailsDrawer.open(); }
     function openMenu(w) { current = w.id; if (!w.remote) menu.popup(); }
@@ -111,8 +118,11 @@ ApplicationWindow {
         target = target.filter(t => screens.some(s => s.screen === t));
         if (!target.length && screens.length) selectScreen(screens[0].screen);
     }
-    onClosing: backend.setUi("window", visibility === Window.Maximized
-        ? Object.assign({}, backend.ui.window, { maximized: true }) : { width: width, height: height, maximized: false })
+    onClosing: {
+        settings.active = false;
+        backend.setUi("window", visibility === Window.Maximized
+            ? Object.assign({}, backend.ui.window, { maximized: true }) : { width: width, height: height, maximized: false });
+    }
     Component.onCompleted: {
         const ui = backend.ui, size = ui.window ?? {};
         if (size.width) { width = size.width; height = size.height; }
@@ -123,8 +133,8 @@ ApplicationWindow {
     }
 
     Timer { id: later; interval: 350; onTriggered: if (app.exploring) app.query() }
-    Shortcut { sequences: [StandardKey.Find]; onActivated: if (app.page !== "settings") search.forceActiveFocus() }
-    Connections { target: backend; function onMessage(text, error) { toast.show(text, error); } }
+    Shortcut { sequences: [StandardKey.Find]; onActivated: search.forceActiveFocus() }
+    Shortcut { sequences: [StandardKey.Preferences]; onActivated: app.openSettings() }
 
     header: Rectangle {
         color: Style.panel; implicitHeight: bar.implicitHeight
@@ -134,23 +144,21 @@ ApplicationWindow {
             anchors { left: parent.left; right: parent.right; leftMargin: 8; rightMargin: 8 }
             columns: 4; columnSpacing: Style.gap; rowSpacing: 0
             TabBar {
-                Layout.preferredWidth: Math.min(330, app.width - 120); Material.background: "transparent"
-                currentIndex: ["library", "workshop", "settings"].indexOf(app.page)
+                Layout.preferredWidth: 220; Material.background: "transparent"
+                currentIndex: app.exploring ? 1 : 0
                 TabButton { text: qsTr("Library"); onClicked: app.open("library") }
                 TabButton { text: qsTr("Workshop"); onClicked: app.open("workshop") }
-                TabButton { text: qsTr("Settings"); onClicked: app.open("settings") }
             }
             TextField {
                 id: search
                 Layout.row: app.narrow ? 1 : 0; Layout.column: app.narrow ? 0 : 1; Layout.columnSpan: app.narrow ? 4 : 1
                 Layout.fillWidth: true; Layout.maximumWidth: app.narrow ? Infinity : 420; Layout.preferredHeight: 36
                 Layout.bottomMargin: app.narrow ? 8 : 0; Layout.leftMargin: app.narrow ? 4 : 0; Layout.rightMargin: app.narrow ? 4 : 0
-                visible: app.page !== "settings"
                 placeholderText: app.exploring ? qsTr("Search the Workshop") : qsTr("Search by name, tag or ID")
                 onTextChanged: if (app.exploring) later.restart()
                 Keys.onEscapePressed: clear()
             }
-            Item { Layout.row: 0; Layout.column: 2; Layout.fillWidth: true; Layout.maximumWidth: app.narrow || !search.visible ? Infinity : app.width - 860 }
+            Item { Layout.row: 0; Layout.column: 2; Layout.fillWidth: true; Layout.maximumWidth: app.narrow ? Infinity : app.width - 780 }
             Row {
                 Layout.row: 0; Layout.column: 3; Layout.alignment: Qt.AlignRight
                 Parts.Tool {
@@ -165,12 +173,13 @@ ApplicationWindow {
                     tip: checked ? qsTr("Resume wallpapers") : qsTr("Pause wallpapers")
                     onToggled: backend.pause(checked)
                 }
+                Parts.Tool { icon.name: "configure"; tip: qsTr("Settings"); text: app.narrow ? "" : tip; onClicked: app.openSettings() }
             }
         }
     }
 
     RowLayout {
-        anchors.fill: parent; spacing: 0; visible: app.page !== "settings"
+        anchors.fill: parent; spacing: 0
         Rectangle {
             id: filtersDock
             visible: app.filtersDocked; color: Style.panel; Layout.fillHeight: true; Layout.preferredWidth: Style.sidebar
@@ -184,7 +193,7 @@ ApplicationWindow {
             Details { parent: app.detailsDocked ? detailsDock : detailsDrawer.contentItem; anchors.fill: parent; win: app }
         }
     }
-    Loader { anchors.fill: parent; active: app.page === "settings"; sourceComponent: SettingsPage { win: app } }
+    Loader { id: settings; active: false; sourceComponent: SettingsWindow { win: app; onClosing: settings.active = false } }
 
     Drawer {
         id: filtersDrawer
@@ -231,14 +240,5 @@ ApplicationWindow {
         onAccepted: explorer.remove(wid)
     }
 
-    Rectangle {
-        id: toast
-        function show(text, error) { toastText.text = text; color = error ? "#8c3526" : "#2b4b6f"; opacity = 1; hideToast.restart(); }
-        anchors { bottom: parent.bottom; horizontalCenter: parent.horizontalCenter; bottomMargin: 22 }
-        z: 10; radius: 6; opacity: 0; visible: opacity > 0
-        width: Math.min(toastText.implicitWidth + 32, app.width - 60); height: toastText.height + 20
-        Behavior on opacity { NumberAnimation { duration: 160 } }
-        Label { id: toastText; anchors.centerIn: parent; width: Math.min(implicitWidth, app.width - 92); wrapMode: Text.Wrap; color: "white" }
-        Timer { id: hideToast; interval: 4500; onTriggered: toast.opacity = 0 }
-    }
+    Parts.Toast {}
 }

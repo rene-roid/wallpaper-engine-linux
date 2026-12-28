@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE TS>
-<TS version="2.1" sourcelanguage="en">
+<TS version="2.1" language="es" sourcelanguage="en">
     <context>
         <name>ColorButton</name>
         <message>
@@ -171,6 +171,14 @@
         <message>
             <source>Type</source>
             <translation>Tipo</translation>
+        </message>
+        <message>
+            <source>Download date</source>
+            <translation>Fecha de descarga</translation>
+        </message>
+        <message>
+            <source>Date favorited</source>
+            <translation>Fecha de favorito</translation>
         </message>
         <message>
             <source>Not supported</source>
@@ -440,10 +448,6 @@ Instálalo desde Steam y vuelve a abrir esta aplicación.</translation>
             <translation>Tamaño y posición</translation>
         </message>
         <message>
-            <source>Center</source>
-            <translation>Centrar</translation>
-        </message>
-        <message>
             <source>Fit</source>
             <translation>Ajuste</translation>
         </message>
@@ -500,6 +504,10 @@ Instálalo desde Steam y vuelve a abrir esta aplicación.</translation>
             <translation>Restablecer este fondo</translation>
         </message>
         <message>
+            <source>Reset</source>
+            <translation>Restablecer</translation>
+        </message>
+        <message>
             <source>None</source>
             <translation>Sin elegir</translation>
         </message>
@@ -513,7 +521,11 @@ Instálalo desde Steam y vuelve a abrir esta aplicación.</translation>
         </message>
     </context>
     <context>
-        <name>SettingsPage</name>
+        <name>SettingsWindow</name>
+        <message>
+            <source>Settings</source>
+            <translation>Ajustes</translation>
+        </message>
         <message>
             <source>General</source>
             <translation>General</translation>
@@ -807,12 +819,24 @@ Instálalo desde Steam y vuelve a abrir esta aplicación.</translation>
             <translation>Abrir carpeta</translation>
         </message>
         <message>
-            <source>All settings</source>
-            <translation>Todos los ajustes</translation>
+            <source>Reset to defaults</source>
+            <translation>Restablecer valores por defecto</translation>
         </message>
         <message>
-            <source>Favorites and the options of each wallpaper stay</source>
-            <translation>Se conservan los favoritos y las opciones de cada fondo</translation>
+            <source>Close</source>
+            <translation>Cerrar</translation>
+        </message>
+        <message>
+            <source>Reset all settings?</source>
+            <translation>¿Restablecer todos los ajustes?</translation>
+        </message>
+        <message>
+            <source>Every setting in this window goes back to its default. Favorites and the options of each wallpaper stay.</source>
+            <translation>Todos los ajustes de esta ventana vuelven a su valor por defecto. Se conservan los favoritos y las opciones de cada fondo.</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>Cancelar</translation>
         </message>
         <message>
             <source>Reset</source>

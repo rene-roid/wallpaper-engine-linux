@@ -182,7 +182,8 @@ QList<QJsonObject> scan(const QString& library) {
             { u"rating"_s, rating.isEmpty() ? u"Everyone"_s : rating },
             { u"isPreset"_s, isPreset },
             { u"base"_s, target },
-            { u"mtime"_s, project.folder.lastModified().toMSecsSinceEpoch() },
+            // Creation time: Steam changes the modification time when it updates a wallpaper.
+            { u"added"_s, (project.folder.birthTime().isValid() ? project.folder.birthTime() : project.folder.lastModified()).toMSecsSinceEpoch() },
         };
         if (isPreset) item[u"preset"_s] = withoutNulls(json["preset"_L1].toObject());
         found.emplaceBack(item["title"_L1].toString().toCaseFolded() + u'\n' + wid, item);

@@ -89,7 +89,7 @@ ColumnLayout {
             model: root.win.exploring
                    ? [{ t: qsTr("Popular this week"), v: "week" }, { t: qsTr("Popular this month"), v: "month" }, { t: qsTr("Popular this year"), v: "year" },
                       { t: qsTr("Most subscribed"), v: "subs" }, { t: qsTr("Newest"), v: "recent" }]
-                   : [{ t: qsTr("Name"), v: "title" }, { t: qsTr("Newest"), v: "recent" }, { t: qsTr("Type"), v: "type" }]
+                   : [{ t: qsTr("Name"), v: "title" }, { t: qsTr("Download date"), v: "recent" }, { t: qsTr("Date favorited"), v: "favorited" }, { t: qsTr("Type"), v: "type" }]
             currentIndex: model.findIndex(m => m.v === root.win.view.sort)
             onActivated: root.win.setView({ sort: currentValue })
         }

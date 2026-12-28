@@ -92,6 +92,30 @@ QtObject {
         }
     }
 
+    // A number that can be clicked and typed over. `show` adds its unit.
+    component Value: TextField {
+        id: field
+        property real value
+        property real from
+        property real to
+        property var show: v => v
+        signal entered(real value)
+        text: show(value)
+        implicitWidth: 56; implicitHeight: 26; padding: 4; rightPadding: 5
+        horizontalAlignment: Text.AlignRight; font.pixelSize: 12; color: activeFocus ? palette.text : Style.dim
+        background: Rectangle {
+            radius: 4; color: field.activeFocus || field.hovered ? Style.well : "transparent"
+            border { width: field.activeFocus ? 1 : 0; color: Style.accent }
+        }
+        onActiveFocusChanged: if (activeFocus) selectAll()
+        onEditingFinished: {
+            const typed = parseFloat(text.replace(",", "."));
+            if (text !== show(value) && !isNaN(typed)) entered(Math.max(from, Math.min(to, typed)));
+            text = Qt.binding(() => show(value));
+        }
+        Keys.onEscapePressed: { text = Qt.binding(() => show(value)); focus = false; }
+    }
+
     component SliderRow: RowLayout {
         property alias label: name.text
         property alias slider: slider
@@ -99,7 +123,8 @@ QtObject {
         property alias to: slider.to
         property alias step: slider.stepSize
         property alias value: slider.value
-        property var show: v => Math.round(v) + " %"
+        property var show: v => Number(v.toFixed(1)) + " %"
+        property real rest: NaN       // dragging near this value lands on it
         signal moved(real value)      // while dragging
         signal chosen(real value)     // on release or key press
         Layout.fillWidth: true; spacing: 8
@@ -107,9 +132,26 @@ QtObject {
         Slider {
             id: slider
             Layout.fillWidth: true; Layout.minimumWidth: 60; Layout.preferredHeight: 36; Accessible.name: name.text
-            onMoved: { parent.moved(value); if (!pressed) parent.chosen(value); }
+            onMoved: { parent.moved(Math.abs(value - parent.rest) < 3 ? parent.rest : value); if (!pressed) parent.chosen(value); }
             onPressedChanged: if (!pressed) parent.chosen(value)
         }
-        Small { text: parent.show(slider.value); Layout.preferredWidth: 44; horizontalAlignment: Text.AlignRight }
+        Value {
+            value: slider.value; from: slider.from; to: slider.to; show: parent.show; Accessible.name: name.text
+            onEntered: v => { parent.moved(v); parent.chosen(v); }
+        }
+    }
+
+    component Toast: Rectangle {
+        id: toast
+        anchors { bottom: parent.bottom; horizontalCenter: parent.horizontalCenter; bottomMargin: 22 }
+        z: 10; radius: 6; opacity: 0; visible: opacity > 0
+        width: Math.min(message.implicitWidth + 32, parent.width - 60); height: message.height + 20
+        Behavior on opacity { NumberAnimation { duration: 160 } }
+        Label { id: message; anchors.centerIn: parent; width: Math.min(implicitWidth, toast.parent.width - 92); wrapMode: Text.Wrap; color: "white" }
+        Timer { id: hide; interval: 4500; onTriggered: toast.opacity = 0 }
+        Connections {
+            target: backend
+            function onMessage(text, error) { message.text = text; toast.color = error ? "#8c3526" : "#2b4b6f"; toast.opacity = 1; hide.restart(); }
+        }
     }
 }

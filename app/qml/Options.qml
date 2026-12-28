@@ -15,11 +15,10 @@ ColumnLayout {
     readonly property real zoom: saved.view_zoom ?? 1
     readonly property real shiftX: saved.view_x ?? 0
     readonly property real shiftY: saved.view_y ?? 0
-    readonly property bool moved: zoom !== 1 || shiftX !== 0 || shiftY !== 0
     readonly property string backdrop: saved.background_color ?? backend.settings.BackgroundColor
     Layout.fillWidth: true; spacing: 4
 
-    function set(changes) { saved = Object.assign({}, saved, changes); backend.setOptions(wid, changes); }
+    function set(changes) { placing.stop(); saved = Object.assign({}, saved, changes); backend.setOptions(wid, changes); }
     function setProp(key, value) { values = Object.assign({}, values, { [key]: value }); backend.setWallpaperProperty(wid, key, value); }
     // The desktop follows the drag, a few times per second.
     function place(changes) { saved = Object.assign({}, saved, changes); if (!placing.running) placing.start(); }
@@ -38,7 +37,7 @@ ColumnLayout {
 
     RowLayout {
         Parts.Heading { text: qsTr("Size and position"); Layout.fillWidth: true }
-        ToolButton { text: qsTr("Center"); enabled: opts.moved; onClicked: opts.place({ view_zoom: 1, view_x: 0, view_y: 0 }) }
+        ResetButton { keys: ["view_zoom", "view_x", "view_y", "display_mode", "background_color"] }
     }
     RowLayout {
         spacing: 8
@@ -74,18 +73,21 @@ ColumnLayout {
         }
     }
     Parts.SliderRow {
-        label: qsTr("Zoom"); from: 50; to: 300; step: 1; value: opts.zoom * 100
-        onMoved: v => opts.place({ view_zoom: Math.abs(v - 100) < 3 ? 1 : Math.round(v) / 100 })
+        label: qsTr("Zoom"); from: 50; to: 300; step: 1; rest: 100; value: opts.zoom * 100
+        onMoved: v => opts.place({ view_zoom: Math.round(v * 10) / 1000 })
     }
-    Parts.SliderRow { label: qsTr("Horizontal"); from: -100; to: 100; step: 1; value: opts.shiftX * 100; onMoved: v => opts.place({ view_x: opts.near(v / 100) }) }
-    Parts.SliderRow { label: qsTr("Vertical"); from: -100; to: 100; step: 1; value: opts.shiftY * 100; onMoved: v => opts.place({ view_y: opts.near(v / 100) }) }
+    Parts.SliderRow { label: qsTr("Horizontal"); from: -100; to: 100; step: 1; rest: 0; value: opts.shiftX * 100; onMoved: v => opts.place({ view_x: Math.round(v * 10) / 1000 }) }
+    Parts.SliderRow { label: qsTr("Vertical"); from: -100; to: 100; step: 1; rest: 0; value: opts.shiftY * 100; onMoved: v => opts.place({ view_y: Math.round(v * 10) / 1000 }) }
     RowLayout {
         spacing: 8
         Label { text: qsTr("Background color"); Layout.fillWidth: true; wrapMode: Text.Wrap }
         ColorButton { value: opts.backdrop; onPicked: c => opts.set({ background_color: String(c) }) }
     }
 
-    Parts.Heading { text: qsTr("Playback") }
+    RowLayout {
+        Parts.Heading { text: qsTr("Playback"); Layout.fillWidth: true }
+        ResetButton { keys: ["volume", "speed"] }
+    }
     Parts.SliderRow {
         label: qsTr("Volume"); from: 0; to: 100; step: 1; value: opts.saved.volume ?? backend.settings.Volume
         enabled: !backend.settings.MuteAudio; onChosen: v => opts.set({ volume: Math.round(v) })
@@ -93,7 +95,7 @@ ColumnLayout {
     Parts.SliderRow {
         visible: opts.item?.type !== "web"
         label: qsTr("Speed"); from: .1; to: 2; step: .1; value: opts.saved.speed ?? backend.settings.Speed
-        show: v => v.toFixed(1) + "×"; onChosen: v => opts.set({ speed: Math.round(v * 10) / 10 })
+        show: v => Number(v.toFixed(2)) + "×"; onChosen: v => opts.set({ speed: Math.round(v * 100) / 100 })
     }
 
     Parts.Heading { text: qsTr("Properties"); visible: opts.props.length > 0 }
@@ -111,6 +113,11 @@ ColumnLayout {
     }
     Button { text: qsTr("Reset this wallpaper"); flat: true; Layout.fillWidth: true; Layout.topMargin: 6; onClicked: opts.reset() }
 
+    component ResetButton: ToolButton {
+        property var keys
+        text: qsTr("Reset"); enabled: keys.some(k => (opts.saved[k] ?? null) !== null)
+        onClicked: opts.set(keys.reduce((o, k) => { o[k] = null; return o; }, {}))
+    }
     component Name: Label { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap }
 
     Component { id: labelProp; Label { property var p: ({}); text: p.text ?? ""; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Style.dim; font.bold: p.type === "group"; topPadding: 6 } }
@@ -129,7 +136,10 @@ ColumnLayout {
             property var p: ({ min: 0, max: 1, value: 0 }); spacing: 0
             RowLayout {
                 Name { text: p.text ?? "" }
-                Parts.Small { text: Number(sl.value.toFixed(2)) }
+                Parts.Value {
+                    value: sl.value; from: sl.from; to: sl.to; show: v => String(Number(v.toFixed(2))); Accessible.name: p.text ?? ""
+                    onEntered: v => { sl.value = v; opts.setProp(p.key, Number(v.toFixed(4))); }
+                }
             }
             Slider {
                 id: sl

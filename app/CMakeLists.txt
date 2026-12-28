@@ -7,7 +7,7 @@ qt_standard_project_setup(REQUIRES 6.9)
 # Property conditions are evaluated with the same code the plugin uses.
 set(UTILS ../build/src/plugin/contents/ui/js/utils.mjs)
 set_source_files_properties(${UTILS} PROPERTIES QT_RESOURCE_ALIAS utils.mjs)
-set(QML Main Style Parts Filters Gallery Details Options ColorButton SettingsPage)
+set(QML Main Style Parts Filters Gallery Details Options ColorButton SettingsWindow)
 list(TRANSFORM QML REPLACE "(.+)" "qml/\\1.qml")
 foreach(file ${QML})
     get_filename_component(name ${file} NAME)
