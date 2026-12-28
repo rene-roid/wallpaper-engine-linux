@@ -68,6 +68,7 @@ QtObject {
         default property alias content: column.data
         property alias spacing: column.spacing
         property real maximumWidth: Infinity
+        property real inset: 0   // left margin inside the clipped area, for the halo of check boxes
         readonly property real gutter: 14
         function jump(y) { wheel.jump(y); }
         contentWidth: width; contentHeight: column.implicitHeight
@@ -75,8 +76,8 @@ QtObject {
         ScrollBar.vertical: Bar {}
         ColumnLayout {
             id: column
-            width: Math.min(flick.width - flick.gutter, flick.maximumWidth)
-            x: Math.max(0, (flick.width - flick.gutter - width) / 2)
+            width: Math.min(flick.width - flick.gutter - flick.inset, flick.maximumWidth)
+            x: flick.inset + Math.max(0, (flick.width - flick.gutter - flick.inset - width) / 2)
         }
         Wheel { id: wheel; view: flick }
         Connections {

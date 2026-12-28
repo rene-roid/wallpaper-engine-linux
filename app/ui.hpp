@@ -1,6 +1,6 @@
 // What QML sees: `backend` (library, screens, settings) and `explorer` (Workshop).
 #pragma once
-#include "core.hpp"
+#include "workshop.hpp"
 
 #include <QElapsedTimer>
 #include <QFileSystemWatcher>
@@ -76,6 +76,7 @@ class Explorer : public QObject {
     Q_PROPERTY(int total READ total NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
+    Q_PROPERTY(bool partial READ partial NOTIFY changed) // Steam was needed to see everything
     Q_PROPERTY(QStringList pending READ pending NOTIFY pendingChanged)
     Q_PROPERTY(QStringList removing READ removing NOTIFY pendingChanged)
 public:
@@ -86,6 +87,7 @@ public:
     int         total() const { return m_total; }
     bool        busy() const { return m_waiting > 0; }
     QString     error() const { return m_error; }
+    bool        partial() const { return m_partial; }
     QStringList pending() const { return m_pending.keys(); }
     QStringList removing() const { return m_removing.keys(); }
 
@@ -104,22 +106,19 @@ Q_SIGNALS:
     void thumbReady(const QString& wid, const QString& path);
 
 private:
-    struct Query {
-        QString     text, sort, tag;
-        QStringList excluded;
-        bool        operator==(const Query&) const = default;
-    };
     struct Wanted {
         QString wid, source, path;
     };
     void publish();
     void loadThumbs();
-    void steam(const QString& action, const QString& wid, const std::function<void(QString)>& done);
+    void received(int last, const QList<workshop::Page>& pages);
+    void steam(const QString& action, const QString& argument, const std::function<void(QString, QByteArray)>& done);
     void check();
 
     Backend&               m_backend;
     QNetworkAccessManager  m_net;
-    std::optional<Query>   m_query;
+    std::optional<workshop::Query> m_query;
+    bool                   m_viaSteam = false, m_partial = false;
     QList<QJsonObject>     m_items;
     QString                m_json = u"[]"_s, m_error;
     int                    m_total = 0, m_pages = 1, m_loaded = 0, m_turn = 0, m_waiting = 0, m_active = 0;

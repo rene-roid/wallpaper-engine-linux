@@ -233,9 +233,12 @@ Explorer::~Explorer() {
 }
 
 void Explorer::search(const QString& text, const QString& sort, const QString& tag, const QStringList& excluded) {
-    const Query query { text.trimmed(), sort, tag, excluded };
+    const workshop::Query query { text.trimmed(), sort, tag, excluded };
     if (query == m_query && m_error.isEmpty()) return;
     m_query = query;
+    // The public page leaves out most mature wallpapers; the Steam client shows what the account allows.
+    m_viaSteam = ! excluded.contains(u"Mature"_s);
+    m_partial  = false;
     ++m_turn;
     m_total = m_loaded = m_waiting = 0;
     m_pages = 1;
@@ -254,16 +257,42 @@ void Explorer::publish() {
 void Explorer::more() {
     if (busy() || ! m_query || m_loaded >= m_pages) return;
     m_error.clear();
+    if (m_viaSteam) {
+        m_waiting = 1;
+        Q_EMIT changed();
+        const QJsonObject query { { u"text"_s, m_query->text }, { u"sort"_s, m_query->sort }, { u"tag"_s, m_query->tag },
+                                  { u"excluded"_s, QJsonArray::fromStringList(m_query->excluded) }, { u"page"_s, m_loaded + 1 } };
+        const auto text = QString::fromUtf8(QJsonDocument(query).toJson(QJsonDocument::Compact));
+        steam(u"search"_s, text, [this, turn = m_turn](const QString& error, const QByteArray& output) {
+            if (turn != m_turn) return; // answer to an older search
+            m_waiting       = 0;
+            const auto page = QJsonDocument::fromJson(output.trimmed().split('\n').last()).object();
+            if (! error.isEmpty() || page.isEmpty()) {
+                if (m_loaded) {
+                    m_error = error.isEmpty() ? L::tr("Steam is not responding.") : error;
+                    Q_EMIT changed();
+                    return;
+                }
+                m_viaSteam = false;
+                m_partial  = true;
+                return more();
+            }
+            QList<QJsonObject> items;
+            for (const auto i : page["items"_L1].toArray()) items << i.toObject();
+            received(m_loaded + workshop::STEAM_PAGES, { { items, page["pages"_L1].toInt(), page["total"_L1].toInt() } });
+        });
+        return;
+    }
     // The first page alone, to show it early; then two at a time to stay ahead of the scroll.
     const int first = m_loaded + 1, last = std::min(m_pages, m_loaded + (m_loaded ? 2 : 1));
     m_waiting       = last - first + 1;
     Q_EMIT changed();
     const auto pages = std::make_shared<QMap<int, workshop::Page>>();
     for (int p = first; p <= last; ++p) {
-        auto* reply = m_net.get(request(workshop::browseUrl(m_query->text, m_query->sort, m_query->tag, m_query->excluded, p)));
+        auto* reply = m_net.get(request(workshop::browseUrl(*m_query, p)));
         connect(reply, &QNetworkReply::finished, this, [=, this, turn = m_turn] {
             reply->deleteLater();
-            if (turn != m_turn) return; // answer to an older search
+            if (turn != m_turn) return;
             try {
                 if (const auto error = netError(reply); ! error.isEmpty()) throw Fail { error };
                 pages->insert(p, workshop::parse(reply->readAll()));
@@ -271,24 +300,27 @@ void Explorer::more() {
                 m_error = f.text;
             }
             if (--m_waiting) return;
-            if (m_error.isEmpty()) {
-                QSet<QString> have;
-                for (const auto& i : std::as_const(m_items)) have << i["id"_L1].toString();
-                for (const auto& page : std::as_const(*pages)) {
-                    m_pages = page.pages;
-                    m_total = page.total;
-                    for (const auto& i : page.items)
-                        if (const auto id = i["id"_L1].toString(); ! have.contains(id)) {
-                            have << id;
-                            m_items << i;
-                        }
-                }
-                m_loaded = last;
-                publish();
-            }
-            Q_EMIT changed();
+            if (m_error.isEmpty()) received(last, pages->values());
+            else Q_EMIT changed();
         });
     }
+}
+
+void Explorer::received(int last, const QList<workshop::Page>& pages) {
+    QSet<QString> have;
+    for (const auto& i : std::as_const(m_items)) have << i["id"_L1].toString();
+    for (const auto& page : pages) {
+        m_pages = page.pages;
+        m_total = page.total;
+        for (const auto& i : page.items)
+            if (const auto id = i["id"_L1].toString(); ! have.contains(id)) {
+                have << id;
+                m_items << i;
+            }
+    }
+    m_loaded = last;
+    publish();
+    Q_EMIT changed();
 }
 
 /// Cached thumbnail, or "" while it downloads (thumbReady follows).
@@ -333,29 +365,29 @@ void Explorer::loadThumbs() {
     }
 }
 
-void Explorer::steam(const QString& action, const QString& wid, const std::function<void(QString)>& done) {
+void Explorer::steam(const QString& action, const QString& argument, const std::function<void(QString, QByteArray)>& done) {
     auto* p = new QProcess(this);
     p->setWorkingDirectory(u"/"_s);
     QTimer::singleShot(45000, p, &QProcess::kill);
     connect(p, &QProcess::finished, this, [=](int code, QProcess::ExitStatus status) {
         p->deleteLater();
-        if (status != QProcess::NormalExit) return done(L::tr("Steam is not responding."));
+        if (status != QProcess::NormalExit) return done(L::tr("Steam is not responding."), {});
         QString error = code ? L::tr("Steam did not accept the change.") : QString();
         static const QRegularExpression failure(u"^ERROR (\\d+) (.+)$"_s, QRegularExpression::MultilineOption);
         if (const auto m = failure.match(QString::fromUtf8(p->readAllStandardError())); code && m.hasMatch()) {
             error = L::tr(m.captured(2).toUtf8());
             if (m.captured(1) != u"0") error += L::tr(" (code %1)").arg(m.captured(1));
         }
-        done(error);
+        done(error, p->readAllStandardOutput());
     });
-    p->start(QCoreApplication::applicationFilePath(), { u"--steam"_s, action, wid });
+    p->start(QCoreApplication::applicationFilePath(), { u"--steam"_s, action, argument });
 }
 
 void Explorer::download(const QString& wid) {
     if (m_pending.contains(wid) || ! wid.toULongLong()) return;
     m_pending[wid].start();
     Q_EMIT pendingChanged();
-    steam(u"subscribe"_s, wid, [=, this](const QString& error) {
+    steam(u"subscribe"_s, wid, [=, this](const QString& error, const QByteArray&) {
         if (error.isEmpty()) return m_poll.start();
         m_pending.remove(wid);
         Q_EMIT pendingChanged();
@@ -369,7 +401,7 @@ void Explorer::remove(const QString& wid) {
     if (! item || (*item)["origin"_L1] != "Workshop"_L1 || m_removing.contains(wid) || ! wid.toULongLong()) return;
     m_removing[wid].start();
     Q_EMIT pendingChanged();
-    steam(u"unsubscribe"_s, wid, [=, this](const QString& error) {
+    steam(u"unsubscribe"_s, wid, [=, this](const QString& error, const QByteArray&) {
         if (! error.isEmpty()) {
             m_removing.remove(wid);
             Q_EMIT pendingChanged();

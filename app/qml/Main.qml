@@ -94,9 +94,11 @@ ApplicationWindow {
         gallery.sync(); gallery.jump(visit.y);
         if (exploring) query();
     }
+    // A text search keeps its own order; it starts with the one of the original app.
+    readonly property string sort: exploring && searchText ? view.textSort ?? "top" : view.sort
     function query() {
         const names = { "type:scene": "Scene", "type:video": "Video", "type:web": "Web" };
-        explorer.search(search.text, view.sort, view.tag, Object.keys(view.hidden).map(k => names[k] ?? k.replace("rating:", "")));
+        explorer.search(search.text, sort, view.tag, Object.keys(view.hidden).map(k => names[k] ?? k.replace("rating:", "")));
     }
     function selectScreen(n) {
         target = [n];
@@ -154,7 +156,9 @@ ApplicationWindow {
                 Layout.row: app.narrow ? 1 : 0; Layout.column: app.narrow ? 0 : 1; Layout.columnSpan: app.narrow ? 4 : 1
                 Layout.fillWidth: true; Layout.maximumWidth: app.narrow ? Infinity : 420; Layout.preferredHeight: 36
                 Layout.bottomMargin: app.narrow ? 8 : 0; Layout.leftMargin: app.narrow ? 4 : 0; Layout.rightMargin: app.narrow ? 4 : 0
-                placeholderText: app.exploring ? qsTr("Search the Workshop") : qsTr("Search by name, tag or ID")
+                readonly property string hint: app.exploring ? qsTr("Search the Workshop") : qsTr("Search by name, tag or ID")
+                // Material moves the placeholder onto the border when in use, where the header cuts it.
+                placeholderText: activeFocus || text ? "" : hint; Accessible.name: hint
                 onTextChanged: if (app.exploring) later.restart()
                 Keys.onEscapePressed: clear()
             }

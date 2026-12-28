@@ -133,6 +133,10 @@
             <translation>%1 fondos</translation>
         </message>
         <message>
+            <source>Open Steam to see every mature one</source>
+            <translation>Abre Steam para ver todos los de contenido adulto</translation>
+        </message>
+        <message>
             <source>%1 of %2</source>
             <translation>%1 de %2</translation>
         </message>
@@ -143,6 +147,14 @@
         <message>
             <source>Sort by</source>
             <translation>Ordenar por</translation>
+        </message>
+        <message>
+            <source>Relevance</source>
+            <translation>Relevancia</translation>
+        </message>
+        <message>
+            <source>Top rated</source>
+            <translation>Mejor valorados</translation>
         </message>
         <message>
             <source>Popular this week</source>
@@ -163,6 +175,10 @@
         <message>
             <source>Newest</source>
             <translation>Más recientes</translation>
+        </message>
+        <message>
+            <source>Recently updated</source>
+            <translation>Actualizados recientemente</translation>
         </message>
         <message>
             <source>Name</source>
@@ -335,7 +351,7 @@ Instálalo desde Steam y vuelve a abrir esta aplicación.</translation>
         </message>
         <message>
             <source>The Steam API that was found cannot do this.</source>
-            <translation>La API de Steam que he encontrado no sirve para esto.</translation>
+            <translation>La API de Steam encontrada no permite hacer esto.</translation>
         </message>
         <message>
             <source>Open Steam and sign in first.</source>
@@ -344,6 +360,10 @@ Instálalo desde Steam y vuelve a abrir esta aplicación.</translation>
         <message>
             <source>Steam is offline.</source>
             <translation>Steam no está conectado a internet.</translation>
+        </message>
+        <message>
+            <source>Steam did not answer the search.</source>
+            <translation>Steam no ha respondido a la búsqueda.</translation>
         </message>
         <message>
             <source>Steam did not accept the subscription.</source>

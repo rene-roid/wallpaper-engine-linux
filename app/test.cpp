@@ -66,7 +66,8 @@ int main(int argc, char** argv) {
         assert(! "should have thrown");
     } catch (const Fail&) {
     }
-    const auto url = workshop::browseUrl(u"a&b+c%"_s, u"week"_s, {}, { u"Mature"_s }, 3).toEncoded();
+    const auto url = workshop::browseUrl({ u"a&b+c%"_s, u"week"_s, {}, { u"Mature"_s } }, 3).toEncoded();
     assert(url.contains("searchtext=a%26b%2Bc%25") && url.contains("=Application") && url.contains("=Mature") && url.contains("p=3"));
+    assert(url.contains("browsesort=trend") && url.contains("days=7"));
     puts("ok");
 }

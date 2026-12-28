@@ -73,7 +73,8 @@ ColumnLayout {
         }
         Parts.Small {
             Layout.fillWidth: true; elide: Text.ElideRight; leftPadding: root.win.filtersDocked ? 4 : 0
-            text: root.win.exploring ? (explorer.total ? qsTr("%1 wallpapers").arg(Style.count(explorer.total)) : "")
+            text: root.win.exploring ? [explorer.total ? qsTr("%1 wallpapers").arg(Style.count(explorer.total)) : "",
+                                        explorer.partial ? qsTr("Open Steam to see every mature one") : ""].filter(x => x).join(" · ")
                                      : qsTr("%1 of %2").arg(root.win.shown.length).arg(root.win.items.length)
         }
         Slider {
@@ -84,14 +85,14 @@ ColumnLayout {
         ComboBox {
             id: sort
             Layout.preferredWidth: 176; Layout.preferredHeight: 36; textRole: "t"; valueRole: "v"
-            enabled: !root.win.exploring || !root.win.searchText   // Steam sorts a text search by relevance
             Accessible.name: qsTr("Sort by")
             model: root.win.exploring
-                   ? [{ t: qsTr("Popular this week"), v: "week" }, { t: qsTr("Popular this month"), v: "month" }, { t: qsTr("Popular this year"), v: "year" },
-                      { t: qsTr("Most subscribed"), v: "subs" }, { t: qsTr("Newest"), v: "recent" }]
+                   ? [...(root.win.searchText ? [{ t: qsTr("Relevance"), v: "relevance" }] : []), { t: qsTr("Top rated"), v: "top" },
+                      { t: qsTr("Popular this week"), v: "week" }, { t: qsTr("Popular this month"), v: "month" }, { t: qsTr("Popular this year"), v: "year" },
+                      { t: qsTr("Most subscribed"), v: "subs" }, { t: qsTr("Newest"), v: "recent" }, { t: qsTr("Recently updated"), v: "updated" }]
                    : [{ t: qsTr("Name"), v: "title" }, { t: qsTr("Download date"), v: "recent" }, { t: qsTr("Date favorited"), v: "favorited" }, { t: qsTr("Type"), v: "type" }]
-            currentIndex: model.findIndex(m => m.v === root.win.view.sort)
-            onActivated: root.win.setView({ sort: currentValue })
+            currentIndex: model.findIndex(m => m.v === root.win.sort)
+            onActivated: root.win.setView({ [root.win.exploring && root.win.searchText ? "textSort" : "sort"]: currentValue })
         }
     }
 

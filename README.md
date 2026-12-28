@@ -21,9 +21,10 @@ Options of each wallpaper are in `~/.config/wekde/wallpaper/`.
 
 ## Workshop
 
-The Workshop tab reads Steam's public page, so searching needs no account. "Download" subscribes through the running
-Steam client, with the `libsteam_api.so` of any Linux game you have installed, and Steam does the downloading. For a
-couple of seconds Steam shows Wallpaper Engine as running.
+The Workshop tab reads Steam's public page, so searching needs no account. That page leaves out most mature wallpapers:
+with "Mature" ticked, the search goes through the running Steam client and shows everything your account can see.
+"Download" subscribes through the Steam client too, and Steam does the downloading. Both use the `libsteam_api.so` of any
+Linux game you have installed, and Steam shows Wallpaper Engine as running for a moment.
 If Valve changes that page, the tab says so and `parse()` in `app/workshop.cpp` needs an update. The library keeps working.
 
 "Remove" cancels the subscription the same way, and Steam deletes the files. It only works for Workshop wallpapers.

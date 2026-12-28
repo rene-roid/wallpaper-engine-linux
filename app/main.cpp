@@ -53,7 +53,7 @@ static int commandLine(QCommandLineParser& args) {
 }
 
 int main(int argc, char** argv) {
-    if (argc == 4 && qstrcmp(argv[1], "--steam") == 0) return workshop::steam(argv[2], QByteArray(argv[3]).toULongLong());
+    if (argc == 4 && qstrcmp(argv[1], "--steam") == 0) return workshop::steam(argv[2], argv[3]);
 
     if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_MATERIAL_VARIANT")) qputenv("QT_QUICK_CONTROLS_MATERIAL_VARIANT", "Dense");
     QGuiApplication app(argc, argv);

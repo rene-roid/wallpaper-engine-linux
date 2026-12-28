@@ -11,7 +11,8 @@ Item {
     readonly property string editable: item && !remote && !item.problem ? item.id : ""
 
     Parts.Scroller {
-        anchors { fill: parent; leftMargin: 14; topMargin: 14; bottomMargin: 6 }
+        anchors { fill: parent; topMargin: 14; bottomMargin: 6 }
+        inset: 14
         visible: !!root.item; spacing: 6
         Image {
             Layout.fillWidth: true; Layout.preferredHeight: root.remote ? Math.min(width, 280) : 180; asynchronous: true
@@ -30,7 +31,7 @@ Item {
         }
         Parts.Small {
             Layout.fillWidth: true; wrapMode: Text.Wrap; visible: root.remote; textFormat: Text.PlainText
-            text: !root.remote ? "" : [qsTr("By %1").arg(root.item.author), "★★★★★".slice(0, root.item.stars), qsTr("%1 subscribers").arg(Style.count(root.item.subs)),
+            text: !root.remote ? "" : [root.item.author ? qsTr("By %1").arg(root.item.author) : "", "★★★★★".slice(0, root.item.stars), qsTr("%1 subscribers").arg(Style.count(root.item.subs)),
                   (root.item.size / 1048576).toFixed(root.item.size < 10485760 ? 1 : 0) + " MB"].filter(x => x).join(" · ")
         }
         Button {

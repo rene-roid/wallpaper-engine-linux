@@ -15,7 +15,8 @@ Item {
     }
 
     Parts.Scroller {
-        anchors { fill: parent; leftMargin: 14; topMargin: 6; bottomMargin: 6 }
+        anchors { fill: parent; topMargin: 6; bottomMargin: 6 }
+        inset: 14
         spacing: 0
         Button {
             text: qsTr("Clear filters"); flat: true; Layout.fillWidth: true
