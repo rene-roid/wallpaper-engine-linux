@@ -43,4 +43,5 @@ A screen that was showing it goes back to the wallpaper it had before.
 - Test: `ninja -C build/app test-wel && build/app/test-wel`
 - Logs: `journalctl --user -u plasma-plasmashell -f`
 - Translations: `/usr/lib/qt6/bin/lupdate -no-obsolete -locations none app -extensions qml,cpp,hpp -ts app/i18n/es.ts`
-- Engine changes: edit `build/src`, then save them to `patches/` before running `install.sh`, which resets that tree.
+- Engine changes: edit `build/src`, then save them to `patches/` with `git diff` (`git add -N` new files first)
+  before running `install.sh`, which resets that tree.

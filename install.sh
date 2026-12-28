@@ -43,12 +43,14 @@ if [[ $(git -C "$B/src" rev-parse HEAD 2>/dev/null) != "$COMMIT" ]]; then
     git -C "$B/src" checkout -q FETCH_HEAD
 fi
 git -C "$B/src" submodule update -q --init --recursive --depth 1
-git -C "$B/src" checkout -q .
-git -C "$B/src/src/backend_scene" checkout -q .
-git -C "$B/src/src/backend_scene/third_party/glslang" checkout -q .
-git -C "$B/src/src/backend_scene" apply "$PWD/patches/0001-scenes.patch"
-git -C "$B/src" apply "$PWD/patches/0002-desktop.patch"
-git -C "$B/src/src/backend_scene/third_party/glslang" apply "$PWD/patches/0003-glslang.patch"
+patch() { # directory, patch
+    git -C "$1" reset -q --hard
+    git -C "$1" clean -fdq
+    git -C "$1" apply "$PWD/patches/$2"
+}
+patch "$B/src" 0002-desktop.patch
+patch "$B/src/src/backend_scene" 0001-scenes.patch
+patch "$B/src/src/backend_scene/third_party/glslang" 0003-glslang.patch
 
 export CC=clang CXX=clang++ CPATH=$vk
 cmake -S "$B/src" -B "$B/out" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
