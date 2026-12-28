@@ -1162,6 +1162,35 @@ index 55565bb..8784b11 100644
  
      ExSwapchain* exSwapchain() const;
      bool         inited() const;
+diff --git a/src/WPMdlParser.cpp b/src/WPMdlParser.cpp
+index 96a1139..58f37b2 100644
+--- a/src/WPMdlParser.cpp
++++ b/src/WPMdlParser.cpp
+@@ -119,11 +119,12 @@ bool WPMdlParser::ParseStream(fs::IBinaryStream& f, std::string_view path, WPMdl
+     // a puppet (via `force_puppet=true`) skip this branch.
+     if (! force_puppet &&
+         (mdl_flag == 9 || mdl_flag == 11 || mdl_flag == 15 || mdl_flag == 39)) {
+-        f.ReadInt32(); // unk, always 1
+-        uint32_t submesh_count = f.ReadUint32();
++        // Materials per submesh, one for each skin the author can switch to.
++        const uint32_t skin_count    = f.ReadUint32();
++        uint32_t       submesh_count = f.ReadUint32();
+ 
+-        if (! CountFitsStream(f, submesh_count)) {
+-            LOG_ERROR("mdl: submesh_count %u exceeds stream", submesh_count);
++        if (! CountFitsStream(f, submesh_count) || ! CountFitsStream(f, skin_count)) {
++            LOG_ERROR("mdl: submesh_count %u or skin_count %u exceeds stream", submesh_count, skin_count);
+             return false;
+         }
+         mdl.is_puppet = false;
+@@ -145,6 +146,7 @@ bool WPMdlParser::ParseStream(fs::IBinaryStream& f, std::string_view path, WPMdl
+         for (uint32_t si = 0; si < submesh_count; si++) {
+             auto& sub         = mdl.submeshes[si];
+             sub.mat_json_file = f.ReadStr();
++            for (uint32_t skin = 1; skin < skin_count; skin++) f.ReadStr();
+             // Index width: 0 = uint16, 1 = uint32.  A mesh with more than
+             // 65535 vertices cannot be addressed by a 16-bit index at all, so
+             // wide meshes set this.  Reading a wide block as u16 splits every
 diff --git a/src/WPSceneParser.cpp b/src/WPSceneParser.cpp
 index 867992e..02cffe5 100644
 --- a/src/WPSceneParser.cpp
