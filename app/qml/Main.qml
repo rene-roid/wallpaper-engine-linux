@@ -160,7 +160,7 @@ ApplicationWindow {
                     onClicked: backend.setSetting("MuteAudio", !muted)
                 }
                 Parts.Tool {
-                    checkable: true
+                    checkable: true; checked: backend.paused()
                     icon.name: checked ? "media-playback-start" : "media-playback-pause"
                     tip: checked ? qsTr("Resume wallpapers") : qsTr("Pause wallpapers")
                     onToggled: backend.pause(checked)

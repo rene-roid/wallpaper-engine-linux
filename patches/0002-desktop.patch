@@ -209,7 +209,7 @@ index 535c6eb..b34a852 100644
  // bars in Keep-Aspect mode. When the native aspect is known the item is already
  // sized to that aspect, so STRETCH fills it exactly (zero padding) and the bars
 diff --git a/plugin/contents/ui/main.qml b/plugin/contents/ui/main.qml
-index b41c7ae..9331cdf 100644
+index b41c7ae..05cef82 100644
 --- a/plugin/contents/ui/main.qml
 +++ b/plugin/contents/ui/main.qml
 @@ -87,6 +87,9 @@ Rectangle {
@@ -222,6 +222,15 @@ index b41c7ae..9331cdf 100644
      property int    displayMode: get_opt_value('display_mode', wallpaper.configuration.DisplayMode)
      property string backgroundColor: get_opt_value('background_color', wallpaper.configuration.BackgroundColor)
      property bool   mute: get_opt_value('mute_audio', wallpaper.configuration.MuteAudio)
+@@ -495,6 +498,8 @@ Rectangle {
+         setWallpaperFromItem: function(item) {
+             wallpaper.configuration.WallpaperWorkShopId = item.workshopid;
+             wallpaper.configuration.WallpaperSource = Common.packWallpaperSource(item);
++            // Otherwise other programs, and the next start, see the previous one.
++            wallpaper.configuration.writeConfig();
+         }
+         setUserPaused: function(v) {
+             wallpaper.configuration.UserPaused = v;
 diff --git a/src/MouseGrabber.cpp b/src/MouseGrabber.cpp
 index 2722bba..75c897a 100644
 --- a/src/MouseGrabber.cpp

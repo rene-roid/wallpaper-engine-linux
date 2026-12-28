@@ -42,7 +42,7 @@ public Q_SLOTS:
     void         rotate(const QList<int>& screens, bool on);
     void         toggleFavorite(const QString& wid);
     void         setSetting(const QString& key, const QVariant& value);
-    void         setUi(const QString& key, const QVariant& value);
+    void         setUi(const QString& key, const QJsonValue& value);
     void         resetSettings();
     QVariantMap  options(const QString& wid) const;
     void         setOptions(const QString& wid, const QVariantMap& changes); // null removes an option
@@ -50,6 +50,7 @@ public Q_SLOTS:
     void         setWallpaperProperty(const QString& wid, const QString& key, const QVariant& value);
     void         resetOptions(const QString& wid);
     void         pause(bool on);
+    bool         paused() const;
     void         openFolder(const QString& wid);
     void         openWorkshop(const QString& wid);
     void         openConfigFolder();

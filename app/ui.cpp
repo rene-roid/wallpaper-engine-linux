@@ -3,6 +3,7 @@
 #include "workshop.hpp"
 
 #include <QCoreApplication>
+#include <QDBusConnection>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -20,6 +21,7 @@
 
 namespace
 {
+const auto    CONTROL = u"com.github.captsilver.WallpaperEngine"_s; // D-Bus name of the running plugin
 constexpr int THUMB_JOBS = 16, THUMB_QUEUE = 80;
 
 QString thumbDir() {
@@ -60,6 +62,7 @@ Backend::Backend(Core& c): core(c) {
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, &m_reload, qOverload<>(&QTimer::start));
     m_save.setSingleShot(true);
     m_save.setInterval(500);
+    QDBusConnection::sessionBus().connect(CONTROL, u"/WallpaperEngine"_s, CONTROL, u"WallpaperChanged"_s, this, SLOT(refresh()));
     connect(&m_save, &QTimer::timeout, this, [this] { attempt([this] { core.save(); }); });
     refresh();
 }
@@ -139,9 +142,9 @@ void Backend::setSetting(const QString& key, const QVariant& value) {
     });
 }
 
-void Backend::setUi(const QString& key, const QVariant& value) {
+void Backend::setUi(const QString& key, const QJsonValue& value) {
     auto ui = core.state["ui"_L1].toObject();
-    ui[key] = QJsonValue::fromVariant(value);
+    ui[key] = value;
     core.state[u"ui"_s] = ui;
     m_save.start();
     if (key == u"language") {
@@ -155,7 +158,7 @@ void Backend::setUi(const QString& key, const QVariant& value) {
 
 void Backend::resetSettings() {
     for (const auto& key : uiDefaults().keys())
-        if (const QJsonValue v = uiDefaults()[key]; core.ui()[key] != v) setUi(key, v.toVariant());
+        if (const QJsonValue v = uiDefaults()[key]; core.ui()[key] != v) setUi(key, v);
     for (const auto& key : defaults().keys())
         if (const QJsonValue v = defaults()[key]; core.settings()[key] != v) setSetting(key, v.toVariant());
     Q_EMIT message(L::tr("Settings are back to their defaults."), false);
@@ -189,8 +192,15 @@ void Backend::resetOptions(const QString& wid) {
 }
 
 void Backend::pause(bool on) {
-    const auto name = u"com.github.captsilver.WallpaperEngine"_s;
-    attempt([&] { plasma::call(name, u"/WallpaperEngine"_s, name, on ? u"Pause"_s : u"Resume"_s); });
+    attempt([&] { plasma::call(CONTROL, u"/WallpaperEngine"_s, CONTROL, on ? u"Pause"_s : u"Resume"_s); });
+}
+
+bool Backend::paused() const {
+    try {
+        return plasma::call(CONTROL, u"/WallpaperEngine"_s, CONTROL, u"IsPaused"_s).value(0).toBool();
+    } catch (const Fail&) { // no screen has one of our wallpapers
+        return false;
+    }
 }
 
 void Backend::openFolder(const QString& wid) {

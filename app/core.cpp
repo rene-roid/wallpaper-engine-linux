@@ -57,6 +57,9 @@ QJsonArray toArray(const QList<int>& list) {
     return a;
 }
 
+/// A new value each time, for the plugin settings that only signal a change.
+qint64 tick() { return QDateTime::currentMSecsSinceEpoch() % (1LL << 31); }
+
 QString projectKind(const QJsonObject& project) {
     const auto kind = text(project["type"_L1]).toLower();
     // Some old official wallpapers do not declare a type.
@@ -387,8 +390,9 @@ void Core::rotate(const QList<int>& screens, bool on) {
         if (! data.contains("version"_L1)) data[u"version"_s] = 1;
         writeJson(path, data);
     }
-    plasma::configure(screens, { { u"ActivePlaylistId"_s, on ? PLAYLIST_ID : QString() },
-                                 { u"PlaylistsReloadSeq"_s, now } }, PLUGIN, true);
+    // Reload first: the plugin cannot activate a playlist it has not read yet.
+    plasma::configure(screens, { { u"PlaylistsReloadSeq"_s, tick() } }, PLUGIN, true);
+    plasma::configure(screens, { { u"ActivePlaylistId"_s, on ? PLAYLIST_ID : QString() } }, PLUGIN, true);
 }
 
 void Core::updateRotation() {
@@ -424,7 +428,7 @@ void Core::setOptions(const QString& wid, const QJsonObject& changes) {
     for (const auto s : plasma::screens())
         if (s["id"_L1] == wid) showing << s["screen"_L1].toInt();
     if (! showing.isEmpty())
-        plasma::configure(showing, { { u"PerOptChanged"_s, QDateTime::currentMSecsSinceEpoch() % (1LL << 31) } });
+        plasma::configure(showing, { { u"PerOptChanged"_s, tick() } });
 }
 
 QJsonObject Core::rawProperties(const QJsonObject& item, QByteArray* source) const {
@@ -442,8 +446,9 @@ void Core::resetOptions(const QString& wid) {
         if (it->toObject().contains("value"_L1)) values[it.key()] = it.value()["value"_L1];
     const QJsonValue none;
     QJsonObject      changes { { u"user_props"_s, merged(values, item["preset"_L1].toObject()) } };
-    for (const auto& key : options(wid).keys())
-        if (key != u"user_props") changes[key] = none;
+    for (const auto& key : { u"display_mode"_s, u"background_color"_s, u"volume"_s, u"mute_audio"_s, u"speed"_s,
+                             u"view_zoom"_s, u"view_x"_s, u"view_y"_s })
+        changes[key] = none;
     setOptions(wid, changes);
 }
 
