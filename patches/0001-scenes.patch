@@ -1,0 +1,1616 @@
+diff --git a/qml_helper/JsSyntaxNormalize.hpp b/qml_helper/JsSyntaxNormalize.hpp
+index 84fbb75..acca601 100644
+--- a/qml_helper/JsSyntaxNormalize.hpp
++++ b/qml_helper/JsSyntaxNormalize.hpp
+@@ -77,6 +77,154 @@ inline bool dropOneTrailingBrace(QString& src) {
+ namespace detail
+ {
+ 
++// One past the string, template literal or comment starting at `i`, or `i` itself.
++// ponytail: regex literals are not recognised; a quote or brace inside one confuses the scan.
++inline int skipLiteral(const QString& s, int i) {
++    const int   n = s.size();
++    const QChar c = s[i];
++    if (c == '/' && i + 1 < n && s[i + 1] == '/') {
++        const int e = s.indexOf('\n', i);
++        return e < 0 ? n : e;
++    }
++    if (c == '/' && i + 1 < n && s[i + 1] == '*') {
++        const int e = s.indexOf(QLatin1String("*/"), i + 2);
++        return e < 0 ? n : e + 2;
++    }
++    if (c != '\'' && c != '"' && c != '`') return i;
++    int j = i + 1;
++    while (j < n && s[j] != c) j += s[j] == '\\' ? 2 : 1;
++    return qMin(j + 1, n);
++}
++
++// Index of the bracket closing the one at `open`, or -1.
++inline int matchBracket(const QString& s, int open) {
++    int depth = 0;
++    for (int i = open; i < s.size();) {
++        if (const int e = skipLiteral(s, i); e != i) {
++            i = e;
++            continue;
++        }
++        if (s[i] == '{' || s[i] == '(' || s[i] == '[') ++depth;
++        if ((s[i] == '}' || s[i] == ')' || s[i] == ']') && --depth == 0) return i;
++        ++i;
++    }
++    return -1;
++}
++
++} // namespace detail
++
++// ES2018 object spread: `{ ...a, b: 1 }` -> `Object.assign({}, a, { b: 1 })`.
++inline void normalizeObjectSpread(QString& src) {
++    if (! src.contains(QLatin1String("..."))) return;
++    for (;;) {
++        QList<int> open;
++        int        at = -1;
++        for (int i = 0; i < src.size();) {
++            if (const int e = detail::skipLiteral(src, i); e != i) {
++                i = e;
++                continue;
++            }
++            const QChar c = src[i];
++            if (c == '{' || c == '(' || c == '[')
++                open.append(i);
++            else if ((c == '}' || c == ')' || c == ']') && ! open.isEmpty())
++                open.removeLast();
++            else if (c == '.' && src.mid(i, 3) == QLatin1String("...") && ! open.isEmpty() &&
++                     src[open.last()] == '{') {
++                at = open.last();
++                break;
++            }
++            ++i;
++        }
++        const int close = at < 0 ? -1 : detail::matchBracket(src, at);
++        if (close < 0) return;
++
++        QString args = QStringLiteral("{}"), plain;
++        auto    add  = [&](const QString& member) {
++            const QString m = member.trimmed();
++            if (m.isEmpty()) return;
++            if (m.startsWith(QLatin1String("..."))) {
++                if (! plain.isEmpty()) args += QStringLiteral(", {") + plain + '}';
++                plain.clear();
++                args += QStringLiteral(", ") + m.mid(3);
++            } else {
++                plain += (plain.isEmpty() ? QString() : QStringLiteral(", ")) + m;
++            }
++        };
++        int b = at + 1;
++        for (int i = b; i < close;) {
++            if (const int e = detail::skipLiteral(src, i); e != i) {
++                i = e;
++            } else if (src[i] == '{' || src[i] == '(' || src[i] == '[') {
++                const int e = detail::matchBracket(src, i);
++                if (e < 0) return;
++                i = e + 1;
++            } else {
++                if (src[i] == ',') {
++                    add(src.mid(b, i - b));
++                    b = i + 1;
++                }
++                ++i;
++            }
++        }
++        add(src.mid(b, close - b));
++        if (! plain.isEmpty()) args += QStringLiteral(", {") + plain + '}';
++        src.replace(at, close + 1 - at, QStringLiteral("Object.assign(") + args + ')');
++    }
++}
++
++// ES2022 static class fields: `class A { static x = 1; }` -> `class A { } A.x = 1;`.
++inline void normalizeStaticFields(QString& src) {
++    static const QRegularExpression reClass(
++        QStringLiteral("\\bclass\\s+([\\w$]+)(?:\\s+extends\\s+[\\w$.]+)?\\s*\\{"));
++    static const QRegularExpression reField(QStringLiteral("\\bstatic\\s+([\\w$]+)\\s*=(?!=)"));
++    for (int from = 0;;) {
++        const auto m = reClass.match(src, from);
++        if (! m.hasMatch()) return;
++        from      = m.capturedEnd();
++        int close = detail::matchBracket(src, from - 1);
++        if (close < 0) return;
++        QString moved;
++        for (int i = from; i < close;) {
++            if (const int e = detail::skipLiteral(src, i); e != i) {
++                i = e;
++                continue;
++            }
++            if (src[i] == '{' || src[i] == '(' || src[i] == '[') {
++                const int e = detail::matchBracket(src, i);
++                if (e < 0) return;
++                i = e + 1;
++                continue;
++            }
++            const auto f = src[i] == 's' ? reField.match(src, i, QRegularExpression::NormalMatch,
++                                                         QRegularExpression::AnchorAtOffsetMatchOption)
++                                         : QRegularExpressionMatch();
++            if (! f.hasMatch()) {
++                ++i;
++                continue;
++            }
++            int e = f.capturedEnd();
++            while (e < close && src[e] != ';' && src[e] != '\n') {
++                if (const int l = detail::skipLiteral(src, e); l != e)
++                    e = l;
++                else if (src[e] == '{' || src[e] == '(' || src[e] == '[')
++                    e = qMax(detail::matchBracket(src, e), e) + 1;
++                else
++                    ++e;
++            }
++            const QString expr = src.mid(f.capturedEnd(), e - f.capturedEnd()).trimmed();
++            moved += ' ' + m.captured(1) + '.' + f.captured(1) + QStringLiteral(" = ") + expr + ';';
++            if (e < close && src[e] == ';') ++e;
++            src.remove(i, e - i);
++            close -= e - i;
++        }
++        src.insert(close + 1, moved);
++    }
++}
++
++namespace detail
++{
++
+ inline bool isIdentChar(QChar c) { return c.isLetterOrNumber() || c == '_' || c == '$'; }
+ 
+ // WE scripts import these three names; each is a global in the script engine,
+diff --git a/qml_helper/SceneBackend.cpp b/qml_helper/SceneBackend.cpp
+index f24757d..7ab5c2a 100644
+--- a/qml_helper/SceneBackend.cpp
++++ b/qml_helper/SceneBackend.cpp
+@@ -704,6 +704,27 @@ void SceneObject::setFillMode(int value) {
+     SET_PROPERTY(Int32, wallpaper::PROPERTY_FILLMODE, (int32_t)ToWPFillMode(value));
+     Q_EMIT fillModeChanged();
+ }
++void SceneObject::setView(const QVector3D& value) {
++    if (m_view == value) return;
++    m_view = value;
++    SET_PROPERTY(Float, wallpaper::PROPERTY_VIEW_X, value.x());
++    SET_PROPERTY(Float, wallpaper::PROPERTY_VIEW_Y, value.y());
++    SET_PROPERTY(Float, wallpaper::PROPERTY_VIEW_ZOOM, value.z());
++    Q_EMIT viewChanged();
++}
++QPointF SceneObject::toScene(const QPointF& pos) const {
++    if (width() <= 0 || height() <= 0) return {};
++    const auto visible = wallpaper::VisibleCanvas(wallpaper::ToCanvasFit(ToWPFillMode(m_fillMode)),
++                                                  width() / height(),
++                                                  m_sceneOrthoW,
++                                                  m_sceneOrthoH);
++    const auto p = wallpaper::ScreenToCanvas({ pos.x() / width(), pos.y() / height() },
++                                             visible,
++                                             m_sceneOrthoW,
++                                             m_sceneOrthoH,
++                                             { m_view.z(), m_view.x(), m_view.y() });
++    return { p[0] * m_sceneOrthoW, (1.0 - p[1]) * m_sceneOrthoH };
++}
+ void SceneObject::setSpeed(float value) {
+     if (m_speed == value) return;
+     m_speed = value;
+@@ -2008,6 +2029,8 @@ static void stripESModuleSyntax(QString& src) {
+     // them with a SyntaxError that fails the whole script compile.  See
+     // JsSyntaxNormalize.hpp.
+     wek::qml_helper::normalizeOptionalCatchBinding(src);
++    wek::qml_helper::normalizeObjectSpread(src);
++    wek::qml_helper::normalizeStaticFields(src);
+ }
+ 
+ // hitTestLayerProxy lives in SceneCursorHitTest.h so scenescript_tests can
+@@ -2059,6 +2082,7 @@ static void flushJsConsole(QJSEngine* engine, const QJSValue& consoleObj, qint64
+ }
+ 
+ void SceneObject::mousePressEvent(QMouseEvent* event) {
++    m_scene->mouseButton(true);
+     if (m_cursorTargets.empty() || ! m_jsEngine) return;
+ 
+ #if (QT_VERSION >= QT_VERSION_CHECK(6, 0, 0))
+@@ -2068,11 +2092,12 @@ void SceneObject::mousePressEvent(QMouseEvent* event) {
+ #endif
+     m_mouseNx    = (float)(pos.x() / width());
+     m_mouseNy    = (float)(pos.y() / height());
+-    float sceneX = m_mouseNx * m_sceneOrthoW;
++    const auto scenePos = toScene(pos);
++    float sceneX = (float)scenePos.x();
+     // Qt window Y is top-down; WE scene coords are Y-up (layer origins from
+     // scene.json grow upward from the bottom).  Flip so cursor tracking and
+     // AABB hit-testing both match layer origin convention.
+-    float sceneY = (1.0f - m_mouseNy) * m_sceneOrthoH;
++    float sceneY = (float)scenePos.y();
+     // Widget pixels (top-down) for event.screenPosition — same units as
+     // engine.screenResolution, so script idioms reading both off the event
+     // can normalise without a second source of truth.
+@@ -2220,6 +2245,7 @@ void SceneObject::mousePressEvent(QMouseEvent* event) {
+ }
+ 
+ void SceneObject::mouseReleaseEvent(QMouseEvent* event) {
++    m_scene->mouseButton(false);
+     if (m_cursorTargets.empty() || ! m_jsEngine) {
+         m_dragTarget.clear();
+         return;
+@@ -2230,11 +2256,12 @@ void SceneObject::mouseReleaseEvent(QMouseEvent* event) {
+ #else
+     auto pos = event->localPos();
+ #endif
+-    float sceneX = (float)(pos.x() / width()) * m_sceneOrthoW;
++    const auto scenePos = toScene(pos);
++    float sceneX = (float)scenePos.x();
+     // Qt window Y is top-down; WE scene coords are Y-up (layer origins from
+     // scene.json grow upward from the bottom).  Flip so cursor tracking and
+     // AABB hit-testing both match layer origin convention.
+-    float sceneY = (float)(1.0 - pos.y() / height()) * m_sceneOrthoH;
++    float sceneY = (float)scenePos.y();
+     // Widget-pixel screen coords for event.screenPosition (top-down, shares
+     // units with engine.screenResolution).
+     m_cursorScreenX = (float)pos.x();
+@@ -2325,8 +2352,9 @@ void SceneObject::mouseMoveEvent(QMouseEvent* event) {
+     // so cwp flips Y while csp passes through.
+     m_mouseNx       = (float)(pos.x() / width());
+     m_mouseNy       = (float)(pos.y() / height());
+-    m_cursorSceneX  = m_mouseNx * m_sceneOrthoW;
+-    m_cursorSceneY  = (1.0f - m_mouseNy) * m_sceneOrthoH;
++    const auto scenePos = toScene(pos);
++    m_cursorSceneX  = (float)scenePos.x();
++    m_cursorSceneY  = (float)scenePos.y();
+     m_cursorScreenX = (float)pos.x();
+     m_cursorScreenY = (float)pos.y();
+ 
+@@ -2377,8 +2405,9 @@ void SceneObject::hoverMoveEvent(QHoverEvent* event) {
+     // so cwp flips Y while csp passes through.
+     m_mouseNx       = (float)(pos.x() / width());
+     m_mouseNy       = (float)(pos.y() / height());
+-    m_cursorSceneX  = m_mouseNx * m_sceneOrthoW;
+-    m_cursorSceneY  = (1.0f - m_mouseNy) * m_sceneOrthoH;
++    const auto scenePos = toScene(pos);
++    m_cursorSceneX  = (float)scenePos.x();
++    m_cursorSceneY  = (float)scenePos.y();
+     m_cursorScreenX = (float)pos.x();
+     m_cursorScreenY = (float)pos.y();
+ 
+@@ -2999,187 +3028,6 @@ void SceneObject::setupTextScripts() {
+ 
+     installScriptApiGlobals();
+ 
+-    // Load color scripts
+-    for (const auto& csi : colorScripts) {
+-        QString scriptSrc = QString::fromStdString(csi.script);
+-
+-        qCInfo(wekdeScene, "Color script source for id=%d:\n%s", csi.id, qPrintable(scriptSrc));
+-
+-        stripESModuleSyntax(scriptSrc);
+-
+-        // Set thisLayer for compile-time init() — the per-IIFE shadow
+-        // captures the global at evaluation, and color scripts (Game of
+-        // Life 3453251764 buttons et al.) call thisLayer.getTextureAnimation()
+-        // / thisLayer.getEffect() in init.  Without this `thisLayer` stayed
+-        // pinned to whichever layer the prior property-script loop landed
+-        // on, and init threw on the first method lookup.  Falls back to
+-        // _nullProxy directly (not getLayer('')) since getLayer() now returns
+-        // null on a miss — thisLayer must stay a safe stand-in either way.
+-        m_globalObj.setProperty(
+-            "thisLayer",
+-            m_jsEngine->evaluate(QString("thisScene.getLayerByID(%1) || _nullProxy").arg(csi.id)));
+-
+-        // Inject scriptProperties with per-IIFE createScriptProperties for user overrides
+-        QString propsInit;
+-        if (! csi.scriptProperties.empty()) {
+-            // Full JS-literal escape before feeding the JSON.parse('%1') in
+-            // kCreateScriptPropertiesShadowJs (see JsStringEscape.hpp / F18).
+-            QString jsonStr = wek::qml_helper::escapeForJsSingleQuoted(
+-                QString::fromStdString(csi.scriptProperties));
+-            propsInit = QString(wek::qml_helper::kCreateScriptPropertiesShadowJs).arg(jsonStr);
+-        }
+-
+-        // Wrap in IIFE.  `_tlo` carries the current global `thisLayer` into a
+-        // local shadow so the scriptProperties overlay below doesn't leak into
+-        // the global binding that the next script compile will inherit.  See
+-        // buildColorScriptWrapperJs for what the wrapper itself does.
+-        QString wrapped = buildColorScriptWrapperJs(propsInit, scriptSrc);
+-
+-        QJSValue result = m_jsEngine->evaluate(wrapped);
+-        if (result.isError()) {
+-            logScriptCompileError("Color", csi.id, QString(), result);
+-            qCWarning(wekdeScene,
+-                      "Color script error for id=%d: %s",
+-                      csi.id,
+-                      qPrintable(result.toString()));
+-            continue;
+-        }
+-        if (result.isNull() || result.isUndefined()) {
+-            qCWarning(
+-                wekdeScene, "Color script for id=%d did not produce an update function", csi.id);
+-            continue;
+-        }
+-
+-        QJSValue updateFn = result.property("update");
+-        if (! updateFn.isCallable()) {
+-            qCWarning(wekdeScene, "Color script for id=%d: update is not callable", csi.id);
+-            continue;
+-        }
+-
+-        ColorScriptState state;
+-        state.id              = csi.id;
+-        state.updateFn        = updateFn;
+-        state.thisLayerProxy  = m_jsEngine->globalObject().property("thisLayer");
+-        state.thisObjectProxy = state.thisLayerProxy;
+-        // Resolve layerName from id via reverse lookup of m_nodeNameToId.
+-        // Empty if the id isn't named — color cursor handlers without a
+-        // hittable layer can still update color/state on update() ticks.
+-        for (const auto& [n, nid] : m_nodeNameToId) {
+-            if (nid == csi.id) {
+-                state.layerName = n;
+-                break;
+-            }
+-        }
+-        state.cursorEnterFn            = result.property("cursorEnter");
+-        state.cursorLeaveFn            = result.property("cursorLeave");
+-        state.cursorUpFn               = result.property("cursorUp");
+-        state.cursorDownFn             = result.property("cursorDown");
+-        state.cursorClickFn            = result.property("cursorClick");
+-        state.cursorMoveFn             = result.property("cursorMove");
+-        state.mediaPlaybackChangedFn   = result.property("mediaPlaybackChanged");
+-        state.mediaPropertiesChangedFn = result.property("mediaPropertiesChanged");
+-        state.mediaThumbnailChangedFn  = result.property("mediaThumbnailChanged");
+-        state.mediaTimelineChangedFn   = result.property("mediaTimelineChanged");
+-        state.mediaStatusChangedFn     = result.property("mediaStatusChanged");
+-        state.currentColor             = csi.initialColor;
+-        m_colorScriptStates.push_back(std::move(state));
+-        qCInfo(wekdeScene, "Color script compiled for id=%d", csi.id);
+-    }
+-
+-    // Load shader-value scripts.  Same compile path as color scripts —
+-    // each gets the script body wrapped in an IIFE that captures init/
+-    // update + cursor handlers.  Per-frame dispatch in
+-    // evaluatePropertyScripts pushes update(value) returns into
+-    // m_pending_effect_material_values via the existing alias-resolution
+-    // drain so the renderer picks them up on the next tick.  Game of
+-    // Life (3453251764) Canvas wallpaper exercises this with ~50 scripts.
+-    for (const auto& svi : shaderValueScripts) {
+-        QString scriptSrc = QString::fromStdString(svi.script);
+-        stripESModuleSyntax(scriptSrc);
+-
+-        // Resolve layer name from id for thisLayer binding + cursor target.
+-        std::string layerName;
+-        for (const auto& [n, nid] : m_nodeNameToId) {
+-            if (nid == svi.id) {
+-                layerName = n;
+-                break;
+-            }
+-        }
+-        // Falls back to _nullProxy directly (not getLayer('')) since getLayer()
+-        // now returns null on a miss — thisLayer must stay a safe stand-in
+-        // either way (Game of Life 3453251764 shader-value scripts call
+-        // thisLayer.getTextureAnimation() / thisLayer.getEffect()).
+-        m_globalObj.setProperty(
+-            "thisLayer",
+-            m_jsEngine->evaluate(QString("thisScene.getLayerByID(%1) || _nullProxy").arg(svi.id)));
+-
+-        QString propsInit;
+-        if (! svi.scriptProperties.empty()) {
+-            // Full JS-literal escape before feeding the JSON.parse('%1') in
+-            // kCreateScriptPropertiesShadowJs (see JsStringEscape.hpp / F18).
+-            QString jsonStr = wek::qml_helper::escapeForJsSingleQuoted(
+-                QString::fromStdString(svi.scriptProperties));
+-            propsInit = QString(wek::qml_helper::kCreateScriptPropertiesShadowJs).arg(jsonStr);
+-        }
+-
+-        // WE seeds init(value) with the constant's initial value shaped to its
+-        // component count (scalar number or VecN), matching the per-frame
+-        // update(value) arg.  Passing undefined here threw on scripts that
+-        // inspect the value's shape (value.hasOwnProperty('x')), so their init
+-        // never ran — the media-info fade/scale on Totoro (2891663007) broke.
+-        QString initArg = wek::qml_helper::shaderValueInitExpr(svi.initialValue, svi.argShape);
+-
+-        // See buildShaderValueScriptWrapperJs for what the wrapper does.
+-        QString wrapped = buildShaderValueScriptWrapperJs(propsInit, scriptSrc, initArg);
+-
+-        QJSValue result = m_jsEngine->evaluate(wrapped);
+-        if (result.isError() || result.isNull() || result.isUndefined()) {
+-            logScriptCompileError("Shader-value",
+-                                  svi.id,
+-                                  QStringLiteral(" effect=%1 uniform=%2")
+-                                      .arg(svi.effectIdx)
+-                                      .arg(QString::fromStdString(svi.uniformName)),
+-                                  result);
+-            qCWarning(wekdeScene,
+-                      "Shader-value script compile error id=%d effect=%d uniform=%s: %s",
+-                      svi.id,
+-                      svi.effectIdx,
+-                      svi.uniformName.c_str(),
+-                      result.isError() ? qPrintable(result.toString()) : "null");
+-            continue;
+-        }
+-
+-        ShaderValueScriptState state;
+-        state.id             = svi.id;
+-        state.effectIdx      = svi.effectIdx;
+-        state.builtEffectIdx = svi.builtEffectIdx;
+-        state.uniformName    = svi.uniformName;
+-        state.layerName      = layerName;
+-        state.updateFn       = result.property("update");
+-        state.thisLayerProxy = m_jsEngine->globalObject().property("thisLayer");
+-        state.thisObjectProxy =
+-            makeShaderValueThisObject(state.thisLayerProxy, svi.id, svi.effectIdx, svi.uniformName);
+-        state.cursorEnterFn            = result.property("cursorEnter");
+-        state.cursorLeaveFn            = result.property("cursorLeave");
+-        state.cursorUpFn               = result.property("cursorUp");
+-        state.cursorDownFn             = result.property("cursorDown");
+-        state.cursorClickFn            = result.property("cursorClick");
+-        state.cursorMoveFn             = result.property("cursorMove");
+-        state.mediaPlaybackChangedFn   = result.property("mediaPlaybackChanged");
+-        state.mediaPropertiesChangedFn = result.property("mediaPropertiesChanged");
+-        state.mediaThumbnailChangedFn  = result.property("mediaThumbnailChanged");
+-        state.mediaTimelineChangedFn   = result.property("mediaTimelineChanged");
+-        state.mediaStatusChangedFn     = result.property("mediaStatusChanged");
+-        state.argShape                 = svi.argShape;
+-        state.cachedValue              = svi.initialValue;
+-        m_shaderValueScriptStates.push_back(std::move(state));
+-    }
+-    if (! m_shaderValueScriptStates.empty()) {
+-        LOG_INFO("Compiled %zu shader-value scripts (of %zu total)",
+-                 m_shaderValueScriptStates.size(),
+-                 shaderValueScripts.size());
+-    }
+-
+     // Load property scripts (visible, origin, scale, angles, alpha)
+     for (const auto& psi : propertyScripts) {
+         QString scriptSrc = QString::fromStdString(psi.script);
+@@ -3397,6 +3245,189 @@ void SceneObject::setupTextScripts() {
+         m_propertyScriptStates.push_back(std::move(state));
+     }
+ 
++    // Colour and shader-value scripts load after the property scripts: their init()
++    // reads `shared` values that other layers' property scripts publish from init().
++    // Load color scripts
++    for (const auto& csi : colorScripts) {
++        QString scriptSrc = QString::fromStdString(csi.script);
++
++        qCInfo(wekdeScene, "Color script source for id=%d:\n%s", csi.id, qPrintable(scriptSrc));
++
++        stripESModuleSyntax(scriptSrc);
++
++        // Set thisLayer for compile-time init() — the per-IIFE shadow
++        // captures the global at evaluation, and color scripts (Game of
++        // Life 3453251764 buttons et al.) call thisLayer.getTextureAnimation()
++        // / thisLayer.getEffect() in init.  Without this `thisLayer` stayed
++        // pinned to whichever layer the prior property-script loop landed
++        // on, and init threw on the first method lookup.  Falls back to
++        // _nullProxy directly (not getLayer('')) since getLayer() now returns
++        // null on a miss — thisLayer must stay a safe stand-in either way.
++        m_globalObj.setProperty(
++            "thisLayer",
++            m_jsEngine->evaluate(QString("thisScene.getLayerByID(%1) || _nullProxy").arg(csi.id)));
++
++        // Inject scriptProperties with per-IIFE createScriptProperties for user overrides
++        QString propsInit;
++        if (! csi.scriptProperties.empty()) {
++            // Full JS-literal escape before feeding the JSON.parse('%1') in
++            // kCreateScriptPropertiesShadowJs (see JsStringEscape.hpp / F18).
++            QString jsonStr = wek::qml_helper::escapeForJsSingleQuoted(
++                QString::fromStdString(csi.scriptProperties));
++            propsInit = QString(wek::qml_helper::kCreateScriptPropertiesShadowJs).arg(jsonStr);
++        }
++
++        // Wrap in IIFE.  `_tlo` carries the current global `thisLayer` into a
++        // local shadow so the scriptProperties overlay below doesn't leak into
++        // the global binding that the next script compile will inherit.  See
++        // buildColorScriptWrapperJs for what the wrapper itself does.
++        QString wrapped = buildColorScriptWrapperJs(propsInit, scriptSrc);
++
++        QJSValue result = m_jsEngine->evaluate(wrapped);
++        if (result.isError()) {
++            logScriptCompileError("Color", csi.id, QString(), result);
++            qCWarning(wekdeScene,
++                      "Color script error for id=%d: %s",
++                      csi.id,
++                      qPrintable(result.toString()));
++            continue;
++        }
++        if (result.isNull() || result.isUndefined()) {
++            qCWarning(
++                wekdeScene, "Color script for id=%d did not produce an update function", csi.id);
++            continue;
++        }
++
++        QJSValue updateFn = result.property("update");
++        if (! updateFn.isCallable()) {
++            qCWarning(wekdeScene, "Color script for id=%d: update is not callable", csi.id);
++            continue;
++        }
++
++        ColorScriptState state;
++        state.id              = csi.id;
++        state.updateFn        = updateFn;
++        state.thisLayerProxy  = m_jsEngine->globalObject().property("thisLayer");
++        state.thisObjectProxy = state.thisLayerProxy;
++        // Resolve layerName from id via reverse lookup of m_nodeNameToId.
++        // Empty if the id isn't named — color cursor handlers without a
++        // hittable layer can still update color/state on update() ticks.
++        for (const auto& [n, nid] : m_nodeNameToId) {
++            if (nid == csi.id) {
++                state.layerName = n;
++                break;
++            }
++        }
++        state.cursorEnterFn            = result.property("cursorEnter");
++        state.cursorLeaveFn            = result.property("cursorLeave");
++        state.cursorUpFn               = result.property("cursorUp");
++        state.cursorDownFn             = result.property("cursorDown");
++        state.cursorClickFn            = result.property("cursorClick");
++        state.cursorMoveFn             = result.property("cursorMove");
++        state.mediaPlaybackChangedFn   = result.property("mediaPlaybackChanged");
++        state.mediaPropertiesChangedFn = result.property("mediaPropertiesChanged");
++        state.mediaThumbnailChangedFn  = result.property("mediaThumbnailChanged");
++        state.mediaTimelineChangedFn   = result.property("mediaTimelineChanged");
++        state.mediaStatusChangedFn     = result.property("mediaStatusChanged");
++        state.currentColor             = csi.initialColor;
++        m_colorScriptStates.push_back(std::move(state));
++        qCInfo(wekdeScene, "Color script compiled for id=%d", csi.id);
++    }
++
++    // Load shader-value scripts.  Same compile path as color scripts —
++    // each gets the script body wrapped in an IIFE that captures init/
++    // update + cursor handlers.  Per-frame dispatch in
++    // evaluatePropertyScripts pushes update(value) returns into
++    // m_pending_effect_material_values via the existing alias-resolution
++    // drain so the renderer picks them up on the next tick.  Game of
++    // Life (3453251764) Canvas wallpaper exercises this with ~50 scripts.
++    for (const auto& svi : shaderValueScripts) {
++        QString scriptSrc = QString::fromStdString(svi.script);
++        stripESModuleSyntax(scriptSrc);
++
++        // Resolve layer name from id for thisLayer binding + cursor target.
++        std::string layerName;
++        for (const auto& [n, nid] : m_nodeNameToId) {
++            if (nid == svi.id) {
++                layerName = n;
++                break;
++            }
++        }
++        // Falls back to _nullProxy directly (not getLayer('')) since getLayer()
++        // now returns null on a miss — thisLayer must stay a safe stand-in
++        // either way (Game of Life 3453251764 shader-value scripts call
++        // thisLayer.getTextureAnimation() / thisLayer.getEffect()).
++        m_globalObj.setProperty(
++            "thisLayer",
++            m_jsEngine->evaluate(QString("thisScene.getLayerByID(%1) || _nullProxy").arg(svi.id)));
++
++        QString propsInit;
++        if (! svi.scriptProperties.empty()) {
++            // Full JS-literal escape before feeding the JSON.parse('%1') in
++            // kCreateScriptPropertiesShadowJs (see JsStringEscape.hpp / F18).
++            QString jsonStr = wek::qml_helper::escapeForJsSingleQuoted(
++                QString::fromStdString(svi.scriptProperties));
++            propsInit = QString(wek::qml_helper::kCreateScriptPropertiesShadowJs).arg(jsonStr);
++        }
++
++        // WE seeds init(value) with the constant's initial value shaped to its
++        // component count (scalar number or VecN), matching the per-frame
++        // update(value) arg.  Passing undefined here threw on scripts that
++        // inspect the value's shape (value.hasOwnProperty('x')), so their init
++        // never ran — the media-info fade/scale on Totoro (2891663007) broke.
++        QString initArg = wek::qml_helper::shaderValueInitExpr(svi.initialValue, svi.argShape);
++
++        // See buildShaderValueScriptWrapperJs for what the wrapper does.
++        QString wrapped = buildShaderValueScriptWrapperJs(propsInit, scriptSrc, initArg);
++
++        QJSValue result = m_jsEngine->evaluate(wrapped);
++        if (result.isError() || result.isNull() || result.isUndefined()) {
++            logScriptCompileError("Shader-value",
++                                  svi.id,
++                                  QStringLiteral(" effect=%1 uniform=%2")
++                                      .arg(svi.effectIdx)
++                                      .arg(QString::fromStdString(svi.uniformName)),
++                                  result);
++            qCWarning(wekdeScene,
++                      "Shader-value script compile error id=%d effect=%d uniform=%s: %s",
++                      svi.id,
++                      svi.effectIdx,
++                      svi.uniformName.c_str(),
++                      result.isError() ? qPrintable(result.toString()) : "null");
++            continue;
++        }
++
++        ShaderValueScriptState state;
++        state.id             = svi.id;
++        state.effectIdx      = svi.effectIdx;
++        state.builtEffectIdx = svi.builtEffectIdx;
++        state.uniformName    = svi.uniformName;
++        state.layerName      = layerName;
++        state.updateFn       = result.property("update");
++        state.thisLayerProxy = m_jsEngine->globalObject().property("thisLayer");
++        state.thisObjectProxy =
++            makeShaderValueThisObject(state.thisLayerProxy, svi.id, svi.effectIdx, svi.uniformName);
++        state.cursorEnterFn            = result.property("cursorEnter");
++        state.cursorLeaveFn            = result.property("cursorLeave");
++        state.cursorUpFn               = result.property("cursorUp");
++        state.cursorDownFn             = result.property("cursorDown");
++        state.cursorClickFn            = result.property("cursorClick");
++        state.cursorMoveFn             = result.property("cursorMove");
++        state.mediaPlaybackChangedFn   = result.property("mediaPlaybackChanged");
++        state.mediaPropertiesChangedFn = result.property("mediaPropertiesChanged");
++        state.mediaThumbnailChangedFn  = result.property("mediaThumbnailChanged");
++        state.mediaTimelineChangedFn   = result.property("mediaTimelineChanged");
++        state.mediaStatusChangedFn     = result.property("mediaStatusChanged");
++        state.argShape                 = svi.argShape;
++        state.cachedValue              = svi.initialValue;
++        m_shaderValueScriptStates.push_back(std::move(state));
++    }
++    if (! m_shaderValueScriptStates.empty()) {
++        LOG_INFO("Compiled %zu shader-value scripts (of %zu total)",
++                 m_shaderValueScriptStates.size(),
++                 shaderValueScripts.size());
++    }
++
+     // Now that the scripts are loaded, compute the stable scene-level
+     // identity (engine.scriptId / getScriptHash) that overrides the init
+     // stub.  Scripts read these inside applyUserProperties / init handlers.
+diff --git a/qml_helper/SceneBackend.hpp b/qml_helper/SceneBackend.hpp
+index 9d59b02..a8952c6 100644
+--- a/qml_helper/SceneBackend.hpp
++++ b/qml_helper/SceneBackend.hpp
+@@ -8,6 +8,7 @@
+ #include <QtCore/QJsonObject>
+ #include <QtCore/QSet>
+ #include <QtGui/QImage>
++#include <QtGui/QVector3D>
+ #include <QtGui/QMouseEvent>
+ #include <QtGui/QHoverEvent>
+ #include <QtGui/QScreen>
+@@ -52,6 +53,8 @@ class SceneObject : public QQuickItem {
+     Q_PROPERTY(int outputRefreshMillihertz READ outputRefreshMillihertz WRITE
+                    setOutputRefreshMillihertz NOTIFY outputRefreshMillihertzChanged)
+     Q_PROPERTY(int fillMode READ fillMode WRITE setFillMode NOTIFY fillModeChanged)
++    // Placement on the screen: x and y as a fraction of it, z the zoom.
++    Q_PROPERTY(QVector3D view READ view WRITE setView NOTIFY viewChanged)
+     Q_PROPERTY(float speed READ speed WRITE setSpeed NOTIFY speedChanged)
+     Q_PROPERTY(float volume READ volume WRITE setVolume NOTIFY volumeChanged)
+     Q_PROPERTY(bool muted READ muted WRITE setMuted)
+@@ -113,6 +116,7 @@ public:
+     int     presentMode() const;
+     int     outputRefreshMillihertz() const;
+     int     fillMode() const;
++    QVector3D view() const { return m_view; }
+     float   speed() const;
+     float   volume() const;
+     bool    muted() const;
+@@ -127,6 +131,7 @@ public:
+     void setPresentMode(int);
+     void setOutputRefreshMillihertz(int);
+     void setFillMode(int);
++    void setView(const QVector3D&);
+     void setSpeed(float);
+     void setVolume(float);
+     void setMuted(bool);
+@@ -336,6 +341,7 @@ signals:
+     void presentModeChanged();
+     void outputRefreshMillihertzChanged();
+     void fillModeChanged();
++    void viewChanged();
+     void speedChanged();
+     void volumeChanged();
+     void userPropertiesChanged();
+@@ -378,6 +384,9 @@ private:
+     // it down if it moved.
+     void        applyResolvedRefresh();
+     int         m_fillMode { FillMode::ASPECTCROP };
++    QVector3D   m_view { 0.0f, 0.0f, 1.0f };
++    // Item position to scene coordinates (y up), through the fill mode and view.
++    QPointF     toScene(const QPointF& pos) const;
+     float       m_speed { 1.0f };
+     float       m_volume { 1.0f };
+     bool        m_muted { false };
+diff --git a/src/Scene/SceneCamera.cpp b/src/Scene/SceneCamera.cpp
+index 73afaad..750d3c4 100644
+--- a/src/Scene/SceneCamera.cpp
++++ b/src/Scene/SceneCamera.cpp
+@@ -74,6 +74,11 @@ void SceneCamera::CalculateViewProjectionMatrix() {
+         m_viewProjectionMat = Ortho(left, right, bottom, up, m_nearClip, m_farClip) * m_viewMat;
+     }
+ 
++    // In clip space, so it is the same for flat and 3D scenes.
++    m_viewProjectionMat.topRows<2>() *= m_view.zoom;
++    m_viewProjectionMat.row(0) += 2.0 * m_view.x * m_viewProjectionMat.row(3);
++    m_viewProjectionMat.row(1) -= 2.0 * m_view.y * m_viewProjectionMat.row(3);
++
+     if (m_reflect_y0) {
+         // Negate VP row 1 (Y) to counteract the Vulkan gl_Position.y *= -1
+         // injected by shader preprocessing.  This makes the reflection texture
+diff --git a/src/Scene/include/Scene/SceneCamera.h b/src/Scene/include/Scene/SceneCamera.h
+index ed38745..09fc32b 100644
+--- a/src/Scene/include/Scene/SceneCamera.h
++++ b/src/Scene/include/Scene/SceneCamera.h
+@@ -1,4 +1,5 @@
+ #pragma once
++#include "ViewTransform.hpp"
+ #include <cstdint>
+ #include <vector>
+ #include <memory>
+@@ -59,6 +60,8 @@ public:
+     }
+     void SetAspect(double aspect) { m_aspect = aspect; }
+     void SetFov(double value) { m_fov = value; }
++    void SetView(const ViewTransform& view) { m_view = view; }
++    const ViewTransform& View() const { return m_view; }
+ 
+     void  AttatchImgEffect(std::shared_ptr<SceneImageEffectLayer> eff) { m_imgEffect = eff; }
+     bool  HasImgEffect() const { return (bool)m_imgEffect; }
+@@ -96,6 +99,7 @@ public:
+         m_eye           = cam.m_eye;
+         m_center        = cam.m_center;
+         m_up_vec        = cam.m_up_vec;
++        m_view          = cam.m_view;
+     }
+ 
+     void                           LoadPaths(std::vector<CameraPath> paths);
+@@ -121,6 +125,7 @@ private:
+     double m_farClip { 1000.0f };
+     double m_fov { 45.0f };
+     bool   m_perspective;
++    ViewTransform m_view {};
+ 
+     Eigen::Matrix4d m_viewMat { Eigen::Matrix4d::Identity() };
+     Eigen::Matrix4d m_viewProjectionMat { Eigen::Matrix4d::Identity() };
+diff --git a/src/Scene/include/Scene/SceneRenderTarget.h b/src/Scene/include/Scene/SceneRenderTarget.h
+index 1001383..b2f52d3 100644
+--- a/src/Scene/include/Scene/SceneRenderTarget.h
++++ b/src/Scene/include/Scene/SceneRenderTarget.h
+@@ -11,6 +11,9 @@ struct SceneRenderTarget {
+         std::string name {};
+         bool        screen { false };
+         double      scale { 1.0 };
++        // With `screen`: cover the whole authored canvas at screen density, not just
++        // the visible part.  They differ when fill mode crops the canvas.
++        bool canvas { false };
+     };
+ 
+     i32           width;
+diff --git a/src/Scene/include/Scene/ViewTransform.hpp b/src/Scene/include/Scene/ViewTransform.hpp
+new file mode 100644
+index 0000000..3432832
+--- /dev/null
++++ b/src/Scene/include/Scene/ViewTransform.hpp
+@@ -0,0 +1,40 @@
++#pragma once
++#include <array>
++
++namespace wallpaper
++{
++// How the user placed the finished picture on the screen: magnified about its
++// centre, then moved by a fraction of the screen (right and down are positive).
++struct ViewTransform {
++    double zoom { 1.0 };
++    double x { 0.0 };
++    double y { 0.0 };
++
++    bool operator==(const ViewTransform&) const = default;
++};
++
++enum class CanvasFit
++{
++    STRETCH,
++    CONTAIN,
++    COVER
++};
++
++// The part of the canvas, in canvas units, that the screen spans at zoom 1.
++inline std::array<double, 2> VisibleCanvas(CanvasFit fit, double screenAspect, double canvasW,
++                                           double canvasH) {
++    const bool wider = screenAspect > canvasW / canvasH;
++    if (fit == CanvasFit::STRETCH) return { canvasW, canvasH };
++    if (wider == (fit == CanvasFit::CONTAIN)) return { canvasH * screenAspect, canvasH };
++    return { canvasW, canvasW / screenAspect };
++}
++
++// Screen position to canvas position, both 0..1 with y down.  Outside 0..1 the
++// pointer is over a cropped-away or empty area.
++inline std::array<double, 2> ScreenToCanvas(std::array<double, 2> pos, std::array<double, 2> visible,
++                                            double canvasW, double canvasH,
++                                            const ViewTransform& view) {
++    return { (pos[0] - 0.5 - view.x) / view.zoom * visible[0] / canvasW + 0.5,
++             (pos[1] - 0.5 - view.y) / view.zoom * visible[1] / canvasH + 0.5 };
++}
++} // namespace wallpaper
+diff --git a/src/SceneWallpaper.cpp b/src/SceneWallpaper.cpp
+index 05fc8f4..88a887a 100644
+--- a/src/SceneWallpaper.cpp
++++ b/src/SceneWallpaper.cpp
+@@ -435,6 +435,7 @@ public:
+         CMD_INIT_VULKAN,
+         CMD_SET_SCENE,
+         CMD_SET_FILLMODE,
++        CMD_SET_VIEW,
+         CMD_SET_SPEED,
+         CMD_SET_HDR,
+         CMD_SET_PRESENT_MODE,
+@@ -465,6 +466,7 @@ public:
+                 CASE_CMD(DRAW);
+                 CASE_CMD(STOP);
+                 CASE_CMD(SET_FILLMODE);
++                CASE_CMD(SET_VIEW);
+                 CASE_CMD(SET_SCENE);
+                 CASE_CMD(SET_SPEED);
+                 CASE_CMD(SET_HDR);
+@@ -502,6 +504,7 @@ public:
+     }
+     bool passDumpDone() const { return m_render && m_render->passDumpDone(); }
+ 
++    void setMouseDown(bool v) { m_mouse_down = v; }
+     void setMousePos(double x, double y) { m_mouse_pos.store(std::array { (float)x, (float)y }); }
+ 
+     void setTextUpdate(i32 id, const std::string& text) { m_queues.setTextUpdate(id, text); }
+@@ -829,7 +832,19 @@ private:
+                 // Update particle control points that follow the mouse
+                 auto* wpUpdater =
+                     static_cast<WPShaderValueUpdater*>(scene->shaderValueUpdater.get());
++                wpUpdater->SetPointerDown(m_mouse_down);
+                 auto mousePos = wpUpdater->GetMousePosition();
++                const auto& cam     = scene->cameras.find("global");
++                const bool  flat    = cam != scene->cameras.end() && ! cam->second->IsPerspective();
++                const double w      = scene->ortho[0], h = scene->ortho[1];
++                const auto  onCanvas = ScreenToCanvas(
++                    { mousePos[0], mousePos[1] },
++                    flat ? std::array { cam->second->Width(), cam->second->Height() }
++                         : std::array { w, h },
++                    w,
++                    h,
++                    m_view);
++                mousePos = { (float)onCanvas[0], (float)onCanvas[1] };
+                 scene->paritileSys->UpdateMouseControlPoints(mousePos,
+                                                              { scene->ortho[0], scene->ortho[1] });
+             }
+@@ -1729,13 +1744,21 @@ private:
+         }
+         frame_timer.FrameEnd();
+     }
++    MHANDLER_CMD(SET_VIEW) {
++        float value { 0.0f };
++        if (msg->findFloat("zoom", &value)) m_view.zoom = std::clamp(value, 0.1f, 10.0f);
++        if (msg->findFloat("x", &value)) m_view.x = value;
++        if (msg->findFloat("y", &value)) m_view.y = value;
++        auto scene = m_scene.load();
++        if (scene && renderInited()) m_render->UpdateCameraFillMode(*scene, m_fillmode, m_view);
++    }
+     MHANDLER_CMD(SET_FILLMODE) {
+         int32_t value;
+         if (msg->findInt32("value", &value)) {
+             m_fillmode = (FillMode)value;
+             auto scene = m_scene.load();
+             if (scene && renderInited()) {
+-                m_render->UpdateCameraFillMode(*scene, m_fillmode);
++                m_render->UpdateCameraFillMode(*scene, m_fillmode, m_view);
+             }
+         }
+     }
+@@ -1825,9 +1848,11 @@ private:
+             m_rg = sceneToRenderGraph(*scene);
+ 
+             if (main_handler.isGenGraphviz()) m_rg->ToGraphviz("graph.dot");
++            // Canvas-sized targets are measured with the global camera.
++            m_render->UpdateCameraFillMode(*scene, m_fillmode, m_view);
+             m_render->compileRenderGraph(*scene, *m_rg);
+             m_render->logMemoryStats("compiled");
+-            m_render->UpdateCameraFillMode(*scene, m_fillmode);
++            m_render->UpdateCameraFillMode(*scene, m_fillmode, m_view);
+ 
+             // Deterministic mode (default OFF): seed the particle PRNG here,
+             // on the RENDER THREAD, before any particle is spawned.  This is
+@@ -2309,8 +2334,10 @@ private:
+     std::unique_ptr<rg::RenderGraph>      m_rg { nullptr };
+ 
+     FillMode m_fillmode { FillMode::ASPECTCROP };
++    ViewTransform m_view {};
+ 
+     RenderInitInfo                    m_init_info;
++    std::atomic<bool>                 m_mouse_down { false };
+     std::atomic<std::array<float, 2>> m_mouse_pos { std::array { 0.5f, 0.5f } };
+ 
+     // Published scene clock (m_scene->elapsingTime) — read cross-thread from QML.
+@@ -2460,6 +2487,10 @@ void SceneWallpaper::pause() {
+     msg->post();
+ }
+ 
++void SceneWallpaper::mouseButton(bool down) {
++    m_main_handler->renderHandler()->setMouseDown(down);
++}
++
+ void SceneWallpaper::mouseInput(double x, double y) {
+     m_main_handler->renderHandler()->setMousePos(x, y);
+ }
+@@ -2860,6 +2891,17 @@ MHANDLER_CMD_IMPL(MainHandler, SET_PROPERTY) {
+                     }
+                 }
+             }
++        } else if (property == PROPERTY_VIEW_ZOOM || property == PROPERTY_VIEW_X ||
++                   property == PROPERTY_VIEW_Y) {
++            float value;
++            if (msg->findFloat("value", &value)) {
++                auto nmsg = CreateMsgWithCmd(m_render_handler, RenderHandler::CMD::CMD_SET_VIEW);
++                nmsg->setFloat(property == PROPERTY_VIEW_ZOOM ? "zoom"
++                               : property == PROPERTY_VIEW_X  ? "x"
++                                                              : "y",
++                               value);
++                nmsg->post();
++            }
+         } else if (property == PROPERTY_FILLMODE) {
+             int32_t value;
+             if (msg->findInt32("value", &value)) {
+diff --git a/src/SceneWallpaper.hpp b/src/SceneWallpaper.hpp
+index 50f9dca..a4258c7 100644
+--- a/src/SceneWallpaper.hpp
++++ b/src/SceneWallpaper.hpp
+@@ -120,6 +120,9 @@ constexpr std::string_view PROPERTY_SOURCE                       = "source";
+ constexpr std::string_view PROPERTY_ASSETS                       = "assets";
+ constexpr std::string_view PROPERTY_FPS                          = "fps";
+ constexpr std::string_view PROPERTY_FILLMODE                     = "fillmode";
++constexpr std::string_view PROPERTY_VIEW_ZOOM                    = "view_zoom";
++constexpr std::string_view PROPERTY_VIEW_X                       = "view_x";
++constexpr std::string_view PROPERTY_VIEW_Y                       = "view_y";
+ constexpr std::string_view PROPERTY_SPEED                        = "speed";
+ constexpr std::string_view PROPERTY_GRAPHIVZ                     = "graphivz";
+ constexpr std::string_view PROPERTY_VOLUME                       = "volume";
+@@ -173,6 +176,7 @@ public:
+     bool isAborted() const;
+ 
+     void mouseInput(double x, double y);
++    void mouseButton(bool down);
+     void updateText(int32_t id, const std::string& text);
+     // GUI-thread-resolved "Now Playing" system-texture reupload (already
+     // resized/crossfade-decided by the caller) -- enqueues onto the render
+diff --git a/src/SpecTexs.hpp b/src/SpecTexs.hpp
+index 4e3b94e..b7acbf1 100644
+--- a/src/SpecTexs.hpp
++++ b/src/SpecTexs.hpp
+@@ -133,6 +133,9 @@ constexpr std::string_view G_NM { "g_NormalModelMatrix" };
+ constexpr std::string_view G_MVPI { "g_ModelViewProjectionMatrixInverse" };
+ constexpr std::string_view G_ETVP { "g_EffectTextureProjectionMatrix" };
+ constexpr std::string_view G_ETVPI { "g_EffectTextureProjectionMatrixInverse" };
++constexpr std::string_view G_EM { "g_EffectModelMatrix" };
++constexpr std::string_view G_EMVP { "g_EffectModelViewProjectionMatrix" };
++constexpr std::string_view G_EMVPI { "g_EffectModelViewProjectionMatrixInverse" };
+ constexpr std::string_view G_LIGHTAMBIENTCOLOR { "g_LightAmbientColor" };
+ constexpr std::string_view G_LIGHTSKYLIGHTCOLOR { "g_LightSkylightColor" };
+ constexpr std::string_view G_LP { "g_LightsPosition" };
+@@ -142,6 +145,9 @@ constexpr std::string_view G_LCR { "g_LightsColorRadius" };
+ constexpr std::string_view G_TIME { "g_Time" };
+ constexpr std::string_view G_DAYTIME { "g_DayTime" };
+ constexpr std::string_view G_POINTERPOSITION { "g_PointerPosition" };
++constexpr std::string_view G_POINTERPOSITIONLAST { "g_PointerPositionLast" };
++constexpr std::string_view G_POINTERSTATE { "g_PointerState" };
++constexpr std::string_view G_FRAMETIME { "g_Frametime" };
+ constexpr std::string_view G_TEXELSIZE { "g_TexelSize" };
+ constexpr std::string_view G_TEXELSIZEHALF { "g_TexelSizeHalf" };
+ constexpr std::string_view G_TEXTUREREDUCTIONSCALE { "g_TextureReductionScale" };
+diff --git a/src/Type.hpp b/src/Type.hpp
+index d3a1f48..9a2819b 100644
+--- a/src/Type.hpp
++++ b/src/Type.hpp
+@@ -1,4 +1,5 @@
+ #pragma once
++#include "Scene/include/Scene/ViewTransform.hpp"
+ #include <string>
+ 
+ namespace wallpaper
+@@ -110,6 +111,14 @@ enum class FillMode
+     ASPECTCROP
+ };
+ 
++inline CanvasFit ToCanvasFit(FillMode mode) {
++    switch (mode) {
++    case FillMode::STRETCH: return CanvasFit::STRETCH;
++    case FillMode::ASPECTFIT: return CanvasFit::CONTAIN;
++    default: return CanvasFit::COVER;
++    }
++}
++
+ enum class TextureWrap
+ {
+     CLAMP_TO_EDGE,
+diff --git a/src/VulkanRender/CustomShaderPass.hpp b/src/VulkanRender/CustomShaderPass.hpp
+index 5ca59a7..550c8d7 100644
+--- a/src/VulkanRender/CustomShaderPass.hpp
++++ b/src/VulkanRender/CustomShaderPass.hpp
+@@ -379,6 +379,11 @@ inline bool EnsureSceneDepthTextureIfNeeded(std::vector<std::string>& textures,
+ inline bool UsesTimeUniforms(const ShaderReflected::Block& block) {
+     return exists(block.member_map, G_TIME) || exists(block.member_map, G_DAYTIME) ||
+            exists(block.member_map, G_POINTERPOSITION) ||
++           exists(block.member_map, G_POINTERPOSITIONLAST) ||
++           exists(block.member_map, G_POINTERSTATE) || exists(block.member_map, G_FRAMETIME) ||
++           exists(block.member_map, G_ETVP) || exists(block.member_map, G_ETVPI) ||
++           exists(block.member_map, G_EM) || exists(block.member_map, G_EMVP) ||
++           exists(block.member_map, G_EMVPI) ||
+            exists(block.member_map, G_AUDIOSPECTRUM16LEFT) ||
+            exists(block.member_map, G_AUDIOSPECTRUM16RIGHT) ||
+            exists(block.member_map, G_AUDIOSPECTRUM32LEFT) ||
+diff --git a/src/VulkanRender/VulkanRender.cpp b/src/VulkanRender/VulkanRender.cpp
+index 3f6c465..8afa231 100644
+--- a/src/VulkanRender/VulkanRender.cpp
++++ b/src/VulkanRender/VulkanRender.cpp
+@@ -129,7 +129,7 @@ struct VulkanRender::Impl {
+     bool flushMeshUploads();
+     bool m_mesh_upload_pending { false };
+     void compileRenderGraph(Scene&, rg::RenderGraph&);
+-    void UpdateCameraFillMode(Scene&, wallpaper::FillMode);
++    void UpdateCameraFillMode(Scene&, wallpaper::FillMode, const ViewTransform&);
+ 
+     bool initRes();
+     void drawFrameSwapchain();
+@@ -804,8 +804,9 @@ void VulkanRender::compileRenderGraph(Scene& scene, rg::RenderGraph& rg) {
+ void VulkanRender::logMemoryStats(const char* when) const {
+     if (pImpl->m_device) pImpl->m_device->LogMemoryStats(when);
+ }
+-void VulkanRender::UpdateCameraFillMode(Scene& scene, wallpaper::FillMode fill) {
+-    pImpl->UpdateCameraFillMode(scene, fill);
++void VulkanRender::UpdateCameraFillMode(Scene& scene, wallpaper::FillMode fill,
++                                        const ViewTransform& view) {
++    pImpl->UpdateCameraFillMode(scene, fill, view);
+ };
+ 
+ wallpaper::ExSwapchain* VulkanRender::exSwapchain() const { return pImpl->m_ex_swapchain.get(); };
+@@ -1598,11 +1599,28 @@ void VulkanRender::Impl::drawFrameOffscreen() {
+ 
+ void VulkanRender::Impl::setRenderTargetSize(Scene& scene, [[maybe_unused]] rg::RenderGraph& rg) {
+     auto& ext = m_device->out_extent();
++    // Canvas size in screen pixels.  Same parity as the screen, so that a centred
++    // canvas keeps its texels on whole pixels.
++    double canvas_w = ext.width, canvas_h = ext.height;
++    if (auto cam = scene.cameras.find("global");
++        cam != scene.cameras.end() && ! cam->second->IsPerspective()) {
++        auto fit = [](double screen, double authored, double visible) {
++            if (visible <= 0.0) return screen;
++            const double full = std::min(screen * authored / visible, 8192.0);
++            return screen + 2.0 * std::round((full - screen) / 2.0);
++        };
++        canvas_w = fit(ext.width, scene.ortho[0], cam->second->Width());
++        canvas_h = fit(ext.height, scene.ortho[1], cam->second->Height());
++        // Zoomed in, the canvas covers more pixels; past 2x the memory is not worth it.
++        const double zoom = std::clamp(cam->second->View().zoom, 1.0, 2.0);
++        canvas_w *= zoom;
++        canvas_h *= zoom;
++    }
+     for (auto& item : scene.renderTargets) {
+         auto& rt = item.second;
+         if (rt.bind.enable && rt.bind.screen) {
+-            rt.width  = (i32)(rt.bind.scale * ext.width);
+-            rt.height = (i32)(rt.bind.scale * ext.height);
++            rt.width  = (i32)(rt.bind.scale * (rt.bind.canvas ? canvas_w : ext.width));
++            rt.height = (i32)(rt.bind.scale * (rt.bind.canvas ? canvas_h : ext.height));
+         }
+     }
+     for (auto& item : scene.renderTargets) {
+@@ -1640,7 +1658,8 @@ void VulkanRender::Impl::setRenderTargetSize(Scene& scene, [[maybe_unused]] rg::
+ }
+ 
+ void VulkanRender::Impl::UpdateCameraFillMode(wallpaper::Scene&   scene,
+-                                              wallpaper::FillMode fillmode) {
++                                              wallpaper::FillMode fillmode,
++                                              const ViewTransform& view) {
+     using namespace wallpaper;
+     auto width  = m_device->out_extent().width;
+     auto height = m_device->out_extent().height;
+@@ -1648,6 +1667,13 @@ void VulkanRender::Impl::UpdateCameraFillMode(wallpaper::Scene&   scene,
+     if (width == 0) return;
+     double sw = scene.ortho[0], sh = scene.ortho[1];
+     double fboAspect = width / (double)height, sAspect = sw / sh;
++    // Followers copy it from the camera they mirror.
++    for (auto& [name, cam] : scene.cameras)
++        if (name == "global" || name == "global_ortho" || name == "global_perspective" ||
++            cam->IsReflectY0()) {
++            cam->SetView(view);
++            cam->Update();
++        }
+     // "global" is normally always created, but an empty/malformed scene that
+     // reaches fill-mode update would throw out_of_range from .at() onto the
+     // render worker thread; guard+return.
+@@ -1690,40 +1716,11 @@ void VulkanRender::Impl::UpdateCameraFillMode(wallpaper::Scene&   scene,
+         return;
+     }
+     auto& gPerCam = *scene.cameras.at("global_perspective");
+-    // assum cam
+-    switch (fillmode) {
+-    case FillMode::STRETCH:
+-        gCam.SetWidth(sw);
+-        gCam.SetHeight(sh);
+-        gPerCam.SetAspect(sAspect);
+-        gPerCam.SetFov(algorism::CalculatePersperctiveFov(1000.0f, gCam.Height()));
+-        break;
+-    case FillMode::ASPECTFIT:
+-        if (fboAspect < sAspect) {
+-            // scale height
+-            gCam.SetWidth(sw);
+-            gCam.SetHeight(sw / fboAspect);
+-        } else {
+-            gCam.SetWidth(sh * fboAspect);
+-            gCam.SetHeight(sh);
+-        }
+-        gPerCam.SetAspect(fboAspect);
+-        gPerCam.SetFov(algorism::CalculatePersperctiveFov(1000.0f, gCam.Height()));
+-        break;
+-    case FillMode::ASPECTCROP:
+-    default:
+-        if (fboAspect > sAspect) {
+-            // scale height
+-            gCam.SetWidth(sw);
+-            gCam.SetHeight(sw / fboAspect);
+-        } else {
+-            gCam.SetWidth(sh * fboAspect);
+-            gCam.SetHeight(sh);
+-        }
+-        gPerCam.SetAspect(fboAspect);
+-        gPerCam.SetFov(algorism::CalculatePersperctiveFov(1000.0f, gCam.Height()));
+-        break;
+-    }
++    const auto visible = VisibleCanvas(ToCanvasFit(fillmode), fboAspect, sw, sh);
++    gCam.SetWidth(visible[0]);
++    gCam.SetHeight(visible[1]);
++    gPerCam.SetAspect(fillmode == FillMode::STRETCH ? sAspect : fboAspect);
++    gPerCam.SetFov(algorism::CalculatePersperctiveFov(1000.0f, gCam.Height()));
+     gCam.Update();
+     gPerCam.Update();
+     scene.UpdateLinkedCamera("global");
+diff --git a/src/VulkanRender/include/VulkanRender/VulkanRender.hpp b/src/VulkanRender/include/VulkanRender/VulkanRender.hpp
+index 55565bb..8784b11 100644
+--- a/src/VulkanRender/include/VulkanRender/VulkanRender.hpp
++++ b/src/VulkanRender/include/VulkanRender/VulkanRender.hpp
+@@ -51,7 +51,7 @@ public:
+     void compileRenderGraph(Scene&, rg::RenderGraph&);
+     // Logs VMA block/allocation statistics; no-op before the device exists.
+     void logMemoryStats(const char* when) const;
+-    void UpdateCameraFillMode(Scene&, wallpaper::FillMode);
++    void UpdateCameraFillMode(Scene&, wallpaper::FillMode, const ViewTransform& = {});
+ 
+     ExSwapchain* exSwapchain() const;
+     bool         inited() const;
+diff --git a/src/WPSceneParser.cpp b/src/WPSceneParser.cpp
+index 867992e..02cffe5 100644
+--- a/src/WPSceneParser.cpp
++++ b/src/WPSceneParser.cpp
+@@ -1642,7 +1642,19 @@ std::optional<BlendMode> applyColorBlendOverride(ParseContext&           context
+     // The override is applied after LoadMaterial (material not yet in scope).
+     BlendMode colorBlendOverride = BlendMode::Disable; // Disable = no override
+     if (wpimgobj.colorBlendMode != 0) {
+-        switch (wpimgobj.colorBlendMode) {
++        // Hardware Screen has no alpha term, so it needs premultiplied colour.  An
++        // effect chain gives it that (its base pass blends into a cleared
++        // ping-pong); a bare layer does not, and would paint its transparent
++        // texels at full strength (3582367840).  Send those through the shader.
++        const auto wouldBuild =
++            computeWouldBuildEffects(
++                wpimgobj.effects,
++                context.script_effect_targets.contains(wpimgobj.id, wpimgobj.name))
++                .wouldBuild;
++        const bool bareScreen =
++            wpimgobj.colorBlendMode == 7 &&
++            std::none_of(wouldBuild.begin(), wouldBuild.end(), [](bool b) { return b; });
++        switch (bareScreen ? -1 : wpimgobj.colorBlendMode) {
+         case 7: // Screen
+             colorBlendOverride = BlendMode::Opaque;
+             break;
+@@ -1696,7 +1708,19 @@ bool registerScriptHostPlaceholderIfNoEffectFullscreen(ParseContext&
+     // every script-host fullscreen layer logs `getLayer: unknown layer: <name>`
+     // when its property scripts initialize `thisLayer = thisScene.getLayer(...)`,
+     // and any script that touches `thisLayer.foo` would crash quietly.
+-    if (! hasEffect && wpimgobj.fullscreen) {
++    //
++    // Same for a "passthrough" compose layer with nothing to apply: it would only
++    // redraw what is already behind it.  Authors use a tiny one, scaled up, as an
++    // invisible cursor hit area (3401065964); drawing it pastes a blurred copy of
++    // the screen captured at its few-pixel size.  Pixel-art scenes stack ten bare
++    // project layers as separators (3096582889); each would resample the frame again.
++    const bool inertCompose =
++        wpscene::IsComposeLayerImage(wpimgobj.image) && wpimgobj.config.passthrough &&
++        wpimgobj.colorBlendMode == 0 && wpimgobj.alpha == 1.0f && wpimgobj.brightness == 1.0f &&
++        wpimgobj.color == std::array<float, 3> { 1.0f, 1.0f, 1.0f } &&
++        context.compose_dependency_ids.count(wpimgobj.id) == 0 &&
++        context.link_reader_ids.count(wpimgobj.id) == 0;
++    if (! hasEffect && (wpimgobj.fullscreen || inertCompose)) {
+         auto spPlaceholder  = std::make_shared<SceneNode>(Vector3f(wpimgobj.origin.data()),
+                                                           Vector3f(wpimgobj.scale.data()),
+                                                           Vector3f(wpimgobj.angles.data()));
+@@ -1709,7 +1733,7 @@ bool registerScriptHostPlaceholderIfNoEffectFullscreen(ParseContext&
+             context.scene->sceneGraph->AppendChild(spPlaceholder);
+         }
+         context.node_map[wpimgobj.id] = spPlaceholder;
+-        LOG_INFO("fullscreen no-effect layer id=%d name='%s': registered as script-host "
++        LOG_INFO("no-effect layer id=%d name='%s': registered as script-host "
+                  "placeholder (no rendering)",
+                  wpimgobj.id,
+                  wpimgobj.name.c_str());
+@@ -2450,6 +2474,7 @@ struct EffectChainOpts {
+     // Fullscreen layers bind their FBOs to the screen and let the render
+     // graph size them, instead of taking the layer's own dimensions.
+     bool                 fullscreen { false };
++    bool                 canvas { false }; // SceneRenderTarget::Bind::canvas
+     std::array<float, 2> parallaxDepth { 0.0f, 0.0f };
+     // Puppet rig to bind onto effect materials that ask for one (images only;
+     // text layers have no puppet).
+@@ -2517,6 +2542,7 @@ void assembleEffects(ParseContext& context, const std::vector<wpscene::WPImageEf
+                         .enable = true,
+                         .screen = true,
+                         .scale  = 1.0 / wpfbo.scale,
++                        .canvas = opts.canvas,
+                     };
+                 } else {
+                     // i+2 for not override object's rt
+@@ -2900,7 +2926,11 @@ void assembleEffectChain(ParseContext& context, wpscene::WPImageObject& wpimgobj
+         // render output too — left at the authored size it runs the whole post
+         // chain on an upsampled capture whenever RenderScale is below 100%.
+         if (wpimgobj.fullscreen || wpimgobj.projectlayer) {
+-            scene.renderTargets[effect_ppong_a].bind = { .enable = true, .screen = true };
++            scene.renderTargets[effect_ppong_a].bind = {
++                .enable = true,
++                .screen = true,
++                .canvas = wpimgobj.projectlayer,
++            };
+         }
+         scene.renderTargets[effect_ppong_b] = scene.renderTargets.at(effect_ppong_a);
+         if (effectOffscreen || isolatedLink) {
+@@ -2927,6 +2957,7 @@ void assembleEffectChain(ParseContext& context, wpscene::WPImageObject& wpimgobj
+                       .base_width    = (i32)wpimgobj.size[0],
+                       .base_height   = (i32)wpimgobj.size[1],
+                       .fullscreen    = wpimgobj.fullscreen || wpimgobj.projectlayer,
++                      .canvas        = wpimgobj.projectlayer,
+                       .parallaxDepth = { wpimgobj.parallaxDepth[0], wpimgobj.parallaxDepth[1] },
+                       .mdl           = puppet,
+                       .puppet_layers = &wpimgobj.puppet_layers });
+diff --git a/src/WPShaderParser.cpp b/src/WPShaderParser.cpp
+index 004674d..1544b35 100644
+--- a/src/WPShaderParser.cpp
++++ b/src/WPShaderParser.cpp
+@@ -27,6 +27,11 @@
+ #include <unordered_map>
+ #include <set>
+ 
++namespace glslang
++{
++extern bool weHlslShapes; // patched into third_party/glslang, see localintermediate.h
++}
++
+ static constexpr std::string_view SHADER_PLACEHOLD { "__SHADER_PLACEHOLD__" };
+ 
+ #define SHADER_DIR    "spvs01"
+@@ -635,8 +640,11 @@ inline void SaveShaderToFile(std::span<const ShaderCode> codes, fs::IBinaryStrea
+ //
+ // Caching dedupes by SHA1 so the same shader still only compiles once total —
+ // the lock just serializes the per-shader work across threads.
+-static bool CompileShaderUnits(std::vector<WPShaderUnit>& units, std::vector<ShaderCode>& codes) {
+-    std::lock_guard<std::mutex>         _guard(vulkan::GlslangSerialiseMutex());
++//
++// `verbatim` is a bit per unit: a set bit skips FixImplicitConversions for that
++// unit.  See CompileShaderUnits below.
++static bool CompileShaderUnitsOnce(std::vector<WPShaderUnit>& units, std::vector<ShaderCode>& codes,
++                                   unsigned verbatim) {
+     std::vector<vulkan::ShaderCompUnit> vunits(units.size());
+     for (usize i = 0; i < units.size(); i++) {
+         auto&               unit     = units[i];
+@@ -646,7 +654,7 @@ static bool CompileShaderUnits(std::vector<WPShaderUnit>& units, std::vector<Sha
+             i + 1 < units.size() ? &units[i + 1].preprocess_info : nullptr;
+ 
+         unit.src = Finalprocessor(unit, pre_info, post_info);
+-        unit.src = FixImplicitConversions(unit.src);
++        if (! (verbatim >> i & 1)) unit.src = FixImplicitConversions(unit.src);
+         // Apply to both stages: the vertex shader computes v_AudioShift
+         // but the fragment shader is the one that multiplies by u_*Offset
+         // inside the texture sample.  Fragment is where the clamp takes
+@@ -893,6 +901,27 @@ static bool CompileShaderUnits(std::vector<WPShaderUnit>& units, std::vector<Sha
+     return true;
+ }
+ 
++// FixImplicitConversions rewrites types with regexes, and on some shaders it breaks
++// code that was fine (`noiseA.r` -> `noiseA.r.xy`).  When the rewritten source does
++// not compile, retry with the author's own source and let glslang, which knows the
++// types, do the HLSL implicit conversions.  Shaders that already compile are untouched.
++static bool CompileShaderUnits(std::vector<WPShaderUnit>& units, std::vector<ShaderCode>& codes) {
++    std::lock_guard<std::mutex> _guard(vulkan::GlslangSerialiseMutex());
++
++    auto attempt = units;
++    if (CompileShaderUnitsOnce(attempt, codes, 0)) return true;
++
++    glslang::weHlslShapes = true;
++    bool ok               = false;
++    for (int verbatim = (1 << units.size()) - 1; verbatim >= 0 && ! ok; verbatim--) {
++        attempt = units;
++        ok      = CompileShaderUnitsOnce(attempt, codes, (unsigned)verbatim);
++    }
++    glslang::weHlslShapes = false;
++    LOG_INFO("shader retry with HLSL conversions: %s", ok ? "ok" : "failed");
++    return ok;
++}
++
+ // Compiled-SPV memo, keyed by the sha1 of the post-preprocess unit sources.
+ //
+ // This holds VALUES, never a handle into caller memory.  It used to hold
+diff --git a/src/WPShaderPreamble.hpp b/src/WPShaderPreamble.hpp
+index dd102a2..9af17d8 100644
+--- a/src/WPShaderPreamble.hpp
++++ b/src/WPShaderPreamble.hpp
+@@ -25,6 +25,7 @@ inline constexpr const char* kPreShaderCodeCommon = R"(#version 330
+ // (44+ hits across 8+ wallpapers).  Without enable the warning is harmless
+ // to compile success but pollutes logs and trips error-classifying scripts.
+ #extension GL_EXT_spec_constant_composites : enable
++#extension GL_ARB_shading_language_420pack : enable
+ #define GLSL 1
+ #define HLSL 0
+ #define highp
+@@ -45,6 +46,7 @@ inline constexpr const char* kPreShaderCodeCommon = R"(#version 330
+ #define texSample2DLod textureLod
+ #define mul(x, y) ((y) * (x))
+ #define frac fract
++#define rsqrt inversesqrt
+ #define atan2 atan
+ #define fmod(x, y) (x-y*trunc(x/y))
+ #define ddx dFdx
+diff --git a/src/WPShaderTransforms.h b/src/WPShaderTransforms.h
+index 302cad6..180d6c8 100644
+--- a/src/WPShaderTransforms.h
++++ b/src/WPShaderTransforms.h
+@@ -371,6 +371,12 @@ inline std::string TranslateGeometryShader(const std::string& src) {
+ inline std::string FixImplicitConversions(const std::string& src) {
+     std::string result = src;
+ 
++    // Fix: g_AudioSpectrumNN[float_uniform]: HLSL truncates the index, GLSL wants an int.
++    {
++        thread_local const std::regex re(R"((\bg_AudioSpectrum\w+\s*\[)\s*([A-Za-z_]\w*)\s*\])");
++        result = std::regex_replace(result, re, "$1int($2)]");
++    }
++
+     // Fix: "float VAR = int(EXPR)" -> "int VAR = int(EXPR)"
+     // HLSL pattern where a float variable is assigned an int constructor result,
+     // then used in int contexts (for loops)
+diff --git a/src/WPShaderValueUpdater.cpp b/src/WPShaderValueUpdater.cpp
+index cbb4295..ce581c5 100644
+--- a/src/WPShaderValueUpdater.cpp
++++ b/src/WPShaderValueUpdater.cpp
+@@ -3,6 +3,7 @@
+ #include "Eigen/src/Geometry/Transform.h"
+ #include "Scene/CameraShakeGate.h"
+ #include "Scene/Scene.h"
++#include "Scene/SceneImageEffectLayer.h"
+ #include "Scene/SceneCamera.h"
+ #include "Scene/SpriteSnapshotGate.h"
+ #include "SpriteAnimation.hpp"
+@@ -133,12 +134,31 @@ void WPShaderValueUpdater::MouseInput(double x, double y) {
+                       duration_cast<duration<double>>(now_time - m_last_mouse_input_time).count();
+     m_mouseDelayedTime = new_time < 0.0f ? 0.0f : new_time;
+ 
++    m_pointerLast      = m_mousePosInput;
+     m_mousePosInput[0] = (float)x;
+     m_mousePosInput[1] = (float)y;
+ 
+     m_last_mouse_input_time = now_time;
+ }
+ 
++// WE parallax: position-based + mouse-based shift, both scaled by per-layer
++// parallaxDepth and scene amount.  The position-based term (nodePos - camPos) is
++// intentional: WE's editor preview shows layers already at their shifted
++// position (so authors place layers KNOWING about the parallax bake-in).
++// Removing it causes layers authored for the shifted position (e.g. 2866203962
++// 'Cyberpunk' R below Lucy's chin) to render above their intended spot.
++Eigen::Vector3d WPShaderValueUpdater::parallaxShift(SceneNode& node, const SceneCamera& cam) const {
++    const Vector2f depth(&m_nodeDataMap.at(&node).parallaxDepth[0]);
++    const Vector2f ortho { (float)m_scene->ortho[0], (float)m_scene->ortho[1] };
++    // flip mouse y axis
++    const Vector2f mouse { (0.5f - m_mousePos[0]) * ortho.x() * m_parallax.mouseinfluence,
++                           (m_mousePos[1] - 0.5f) * ortho.y() * m_parallax.mouseinfluence };
++    const Vector2f pos = Vector3f(node.Translate()).head<2>();
++    const Vector2f eye = cam.GetPosition().cast<float>().head<2>();
++    const Vector2f d   = (pos - eye + mouse).cwiseProduct(depth) * m_parallax.amount;
++    return { d.x(), d.y(), 0.0 };
++}
++
+ void WPShaderValueUpdater::InitUniforms(SceneNode* pNode, const ExistsUniformOp& existsOp) {
+     m_nodeUniformInfoMap[pNode] = WPUniformInfo();
+     auto& info                  = m_nodeUniformInfoMap[pNode];
+@@ -151,12 +171,26 @@ void WPShaderValueUpdater::InitUniforms(SceneNode* pNode, const ExistsUniformOp&
+     info.has_ETVP               = existsOp(G_ETVP);
+     info.has_ETVPI              = existsOp(G_ETVPI);
+ 
++    info.has_EM                 = existsOp(G_EM);
++    info.has_EMVP               = existsOp(G_EMVP);
++    info.has_EMVPI              = existsOp(G_EMVPI);
++    if (info.has_ETVP || info.has_ETVPI || info.has_EM || info.has_EMVP || info.has_EMVPI) {
++        for (auto& [id, layer] : m_scene->nodeEffectLayerMap) {
++            for (std::size_t e = 0; layer && e < layer->EffectCount(); e++)
++                for (auto& n : layer->GetEffect(e)->nodes)
++                    if (n.sceneNode.get() == pNode) info.effect_layer = layer;
++        }
++    }
++
+     info.has_VP = existsOp(G_VP);
+ 
+     info.has_BONES              = existsOp(G_BONES);
+     info.has_TIME               = existsOp(G_TIME);
+     info.has_DAYTIME            = existsOp(G_DAYTIME);
+     info.has_POINTERPOSITION    = existsOp(G_POINTERPOSITION);
++    info.has_POINTERPOSITIONLAST = existsOp(G_POINTERPOSITIONLAST);
++    info.has_POINTERSTATE       = existsOp(G_POINTERSTATE);
++    info.has_FRAMETIME          = existsOp(G_FRAMETIME);
+     info.has_PARALLAXPOSITION   = existsOp(G_PARALLAXPOSITION);
+     info.has_TEXELSIZE          = existsOp(G_TEXELSIZE);
+     info.has_TEXELSIZEHALF      = existsOp(G_TEXELSIZEHALF);
+@@ -371,8 +405,6 @@ void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprite
+     bool reqAM    = info.has_AM;
+     bool reqMVP   = info.has_MVP;
+     bool reqMVPI  = info.has_MVPI;
+-    bool reqETVP  = info.has_ETVP;
+-    bool reqETVPI = info.has_ETVPI;
+ 
+     // ---- matrix/VP uniform block: recompute only when something moved ----
+     // Parallax mutates the model matrix from live mouse input every frame;
+@@ -476,29 +508,9 @@ void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprite
+         if (reqM || reqMVP || reqMI || reqMVPI || reqNM) {
+             Matrix4d modelTrans = pNode->ModelTrans();
+             if (hasNodeData && cam_name != "effect") {
+-                const auto& nodeData = m_nodeDataMap.at(pNode);
+                 if (m_parallax.enable) {
+-                    Vector3f nodePos = pNode->Translate();
+-                    Vector2f depth(&nodeData.parallaxDepth[0]);
+-                    Vector2f ortho { (float)m_scene->ortho[0], (float)m_scene->ortho[1] };
+-                    // flip mouse y axis
+-                    Vector2f mouseVec =
+-                        Scaling(1.0f, -1.0f) * (Vector2f { 0.5f, 0.5f } - Vector2f(&m_mousePos[0]));
+-                    mouseVec        = mouseVec.cwiseProduct(ortho) * m_parallax.mouseinfluence;
+-                    Vector3f camPos = camera->GetPosition().cast<float>();
+-                    // WE parallax: position-based + mouse-based shift, both
+-                    // scaled by per-layer parallaxDepth and scene amount.  The
+-                    // position-based term (nodePos - camPos) is intentional —
+-                    // WE's editor preview shows layers already at their shifted
+-                    // position (so authors place layers KNOWING about the
+-                    // parallax bake-in).  Removing it causes layers authored
+-                    // for the shifted position (e.g. 2866203962 'Cyberpunk' R
+-                    // below Lucy's chin) to render above their intended spot.
+-                    Vector2f paraVec =
+-                        (nodePos.head<2>() - camPos.head<2>() + mouseVec).cwiseProduct(depth) *
+-                        m_parallax.amount;
+                     modelTrans =
+-                        Affine3d(Translation3d(Vector3d(paraVec.x(), paraVec.y(), 0.0f))).matrix() *
++                        Affine3d(Translation3d(parallaxShift(*pNode, *camera))).matrix() *
+                         modelTrans;
+                 }
+             }
+@@ -582,16 +594,6 @@ void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprite
+                         (int)material->blenmode);
+                 }
+             }
+-            if (reqETVP || reqETVPI) {
+-                /*
+-                Vector3d nodePos = pNode->Translate().cast<double>();
+-                nodePos.z()      = 1.0f;
+-                Matrix4d etvpTrans =
+-                    viewProTrans * modelTrans * Affine3d(Eigen::Scaling(nodePos)).matrix();
+-                if (reqETVPI) updateOp(G_ETVP, ShaderValue::fromMatrix(etvpTrans));
+-                if (reqETVPI) updateOp(G_ETVPI, ShaderValue::fromMatrix(etvpTrans.inverse()));
+-                */
+-            }
+         }
+         mc.node_epoch = pNode->TransEpoch();
+         mc.vp_epoch   = camera->VpEpoch();
+@@ -600,14 +602,67 @@ void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprite
+     }
+     // ---- end matrix/VP block; per-frame-volatile uniforms continue below ----
+ 
+-    //	g_EffectTextureProjectionMatrix
+-    // shadervs.push_back({"g_EffectTextureProjectionMatrixInverse",
+-    // ShaderValue::ValueOf(Eigen::Matrix4f::Identity())});
++    if (info.effect_layer) {
++        // Where the layer that owns this effect lands on screen.  Effect passes
++        // draw a [-1,1] card into the layer's own buffer, so their own matrices
++        // cannot tell; the node that composites the chain can.
++        auto&              layer = *info.effect_layer;
++        SceneNode&         out   = layer.ResolvedLastOutput() && ! layer.IsOffscreen()
++                                       ? *layer.ResolvedLastOutput()
++                                       : layer.FinalNode();
++        const auto         camIt = m_scene->cameras.find(layer.FinalCamera());
++        const SceneCamera* outCam =
++            camIt != m_scene->cameras.end() ? camIt->second.get() : m_scene->activeCamera;
++        out.UpdateTrans();
++        Matrix4d model = out.ModelTrans();
++        if (m_parallax.enable && exists(m_nodeDataMap, &out))
++            model = Affine3d(Translation3d(parallaxShift(out, *outCam))).matrix() * model;
++
++        // Card [-1,1] -> layer space, from the extent of the composited card.
++        Vector3d lo { -1, -1, 0 }, hi { 1, 1, 0 };
++        if (layer.FinalMesh().VertexCount() > 0) {
++            const auto& va  = layer.FinalMesh().GetVertexArray(0);
++            const auto  off = va.GetAttrOffsetMap();
++            const auto  pos = off.find(std::string(WE_IN_POSITION));
++            if (pos != off.end() && va.VertexCount() > 0) {
++                lo.setConstant(1e9);
++                hi.setConstant(-1e9);
++                for (usize i = 0; i < va.VertexCount(); i++) {
++                    const float* v =
++                        va.Data() + i * va.OneSize() + pos->second.offset / sizeof(float);
++                    const Vector3d p { v[0], v[1], 0 };
++                    lo = lo.cwiseMin(p);
++                    hi = hi.cwiseMax(p);
++                }
++            }
++        }
++        const Vector3d half { (hi.x() - lo.x()) / 2, (hi.y() - lo.y()) / 2, 1.0 };
++        const Matrix4d card =
++            (Affine3d(Translation3d((lo + hi) / 2)) * Eigen::Scaling(half)).matrix();
++        const Matrix4d vp      = outCam->GetViewProjectionMatrix();
++        const Matrix4d etvp    = vp * model * card;
++        const bool     isFinal = pNode == layer.ResolvedLastOutput();
++        const Matrix4d em      = isFinal ? model : Matrix4d(model * card);
++        // The shaders turn this into a framebuffer UV themselves and leave the
++        // V flip to `#if HLSL`, which is off here.
++        Matrix4d emvp = vp * em;
++        emvp.row(1) *= -1.0;
++        if (info.has_ETVP) updateOp(G_ETVP, ShaderValue::fromMatrix(etvp));
++        if (info.has_ETVPI) updateOp(G_ETVPI, ShaderValue::fromMatrix(Matrix4d(etvp.inverse())));
++        if (info.has_EM) updateOp(G_EM, ShaderValue::fromMatrix(em));
++        if (info.has_EMVP) updateOp(G_EMVP, ShaderValue::fromMatrix(emvp));
++        if (info.has_EMVPI) updateOp(G_EMVPI, ShaderValue::fromMatrix(Matrix4d(emvp.inverse())));
++    }
+     if (info.has_TIME) updateOp(G_TIME, wrappedSceneTimeF(m_scene->elapsingTime));
+ 
+     if (info.has_DAYTIME) updateOp(G_DAYTIME, (float)m_dayTime);
+ 
+-    if (info.has_POINTERPOSITION) updateOp(G_POINTERPOSITION, m_mousePos);
++    // Effects get the raw pointer; only the camera parallax is smoothed.
++    if (info.has_POINTERPOSITION) updateOp(G_POINTERPOSITION, m_mousePosInput);
++    if (info.has_POINTERPOSITIONLAST) updateOp(G_POINTERPOSITIONLAST, m_pointerLast);
++    if (info.has_POINTERSTATE)
++        updateOp(G_POINTERSTATE, std::array { 0.0f, 0.0f, m_pointerDown ? 1.0f : 0.0f, 0.0f });
++    if (info.has_FRAMETIME) updateOp(G_FRAMETIME, (float)m_scene->frameTime);
+ 
+     if (info.has_TEXELSIZE) updateOp(G_TEXELSIZE, m_texelSize);
+ 
+diff --git a/src/WPShaderValueUpdater.hpp b/src/WPShaderValueUpdater.hpp
+index b757212..48f5ff2 100644
+--- a/src/WPShaderValueUpdater.hpp
++++ b/src/WPShaderValueUpdater.hpp
+@@ -45,6 +45,7 @@ class AudioAnalyzer;
+ 
+ class Scene;
+ class SceneCamera;
++class SceneImageEffectLayer;
+ 
+ // Wallpaper Engine's g_Time is a float32 "seconds since the wallpaper started".
+ // The scene clock is an unbounded double; narrowing it straight to float32 means
+@@ -71,11 +72,20 @@ struct WPUniformInfo {
+     bool has_ETVP { false };
+     bool has_ETVPI { false };
+     bool has_VP { false };
++    bool has_EM { false };
++    bool has_EMVP { false };
++    bool has_EMVPI { false };
+ 
+     bool has_BONES { false };
+     bool has_TIME { false };
+     bool has_DAYTIME { false };
+     bool has_POINTERPOSITION { false };
++    bool has_POINTERPOSITIONLAST { false };
++    bool has_POINTERSTATE { false };
++    bool has_FRAMETIME { false };
++    // Layer whose effect chain this node belongs to; only looked up for shaders
++    // that use one of the g_Effect*Matrix uniforms.
++    SceneImageEffectLayer* effect_layer { nullptr };
+     bool has_PARALLAXPOSITION { false };
+     bool has_TEXELSIZE { false };
+     bool has_TEXELSIZEHALF { false };
+@@ -277,9 +287,12 @@ public:
+     void UpdateVolumetricLightUniforms(const WritePerLightVarOp& op);
+ 
+     // Get interpolated mouse position in normalized coordinates (0-1)
+-    std::array<float, 2> GetMousePosition() const { return m_mousePos; }
++    std::array<float, 2> GetMousePosition() const { return m_mousePosInput; }
++    void                 SetPointerDown(bool v) { m_pointerDown = v; }
+ 
+ private:
++    Eigen::Vector3d parallaxShift(SceneNode&, const SceneCamera&) const;
++
+     Scene*               m_scene;
+     WPCameraParallax     m_parallax;
+     WPCameraShake        m_shake;
+@@ -289,6 +302,8 @@ private:
+ 
+     std::array<float, 2> m_mousePos { 0.5f, 0.5f };
+     std::array<float, 2> m_mousePosInput { 0.5f, 0.5f };
++    std::array<float, 2> m_pointerLast { 0.5f, 0.5f };
++    bool                 m_pointerDown { false };
+     double               m_mouseDelayedTime { 0.0f };
+ 
+     std::chrono::time_point<std::chrono::steady_clock> m_last_mouse_input_time;

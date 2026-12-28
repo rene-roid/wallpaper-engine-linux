@@ -1,0 +1,365 @@
+diff --git a/plugin/contents/ui/backend/Mpv.qml b/plugin/contents/ui/backend/Mpv.qml
+index 57460e8..73b0fb0 100644
+--- a/plugin/contents/ui/backend/Mpv.qml
++++ b/plugin/contents/ui/backend/Mpv.qml
+@@ -1,6 +1,7 @@
+ import QtQuick 2.5
+ import com.github.captsilver.wallpaperEngineKde 1.2
+ import ".."
++import "../js/layout.mjs" as Layout
+ 
+ Item{
+     id: videoItem
+@@ -10,6 +11,10 @@ Item{
+     anchors.fill: parent
+     property alias source: player.source
+     property int displayMode: background.displayMode
++    property vector3d view: background.view
++    onViewChanged: placeVideo()
++    onWidthChanged: placeVideo()
++    onHeightChanged: placeVideo()
+     property real videoRate: background.speed
+     readonly property bool stats: background.mpvStats
+     // No userPropsJson binding on purpose. A project.json property binds to a
+@@ -34,6 +39,22 @@ Item{
+             player.setProperty("keepaspect", false);
+             player.setProperty("panscan", 0.0);
+         }
++        placeVideo();
++    }
++
++    // mpv zooms in powers of two and pans in fractions of the scaled video.
++    function placeVideo() {
++        const moved = view.x !== 0 || view.y !== 0 || view.z !== 1;
++        const stretch = displayMode === Common.DisplayMode.Scale;
++        if (width <= 0 || height <= 0) return;
++        // Stretched video ignores zoom and pan, so give it the screen's shape instead.
++        player.setProperty("keepaspect", !stretch || moved);
++        player.setProperty("video-aspect-override", stretch && moved ? String(width / height) : "no");
++        const aspect = stretch ? 0 : Number(player.getProperty("video-params/aspect")) || 0;
++        const box = Layout.videoSize(displayMode === Common.DisplayMode.Crop, aspect, width, height);
++        player.setProperty("video-zoom", Math.log2(view.z));
++        player.setProperty("video-pan-x", view.x * width / (box.width * view.z));
++        player.setProperty("video-pan-y", view.y * height / (box.height * view.z));
+     }
+ 
+     // Force displayMode update on background.displayMode change
+@@ -73,6 +94,7 @@ Item{
+         Connections {
+             ignoreUnknownSignals: true
+             function onFirstFrame() {
++                videoItem.placeVideo();
+                 videoItem.frameShown = true;
+                 background.sig_backendFirstFrame('mpv');
+                 loadWatchdog.stop();
+@@ -128,6 +150,7 @@ Item{
+     // options this one is showing instead of following them.
+     function freezeOptions() {
+         displayMode = displayMode;
++        view = view;
+         videoRate = videoRate;
+         player.mute = player.mute;
+         player.powerSaving = player.powerSaving;
+diff --git a/plugin/contents/ui/backend/QtWebView.qml b/plugin/contents/ui/backend/QtWebView.qml
+index d45786a..3fbec13 100644
+--- a/plugin/contents/ui/backend/QtWebView.qml
++++ b/plugin/contents/ui/backend/QtWebView.qml
+@@ -187,11 +187,34 @@ Item {
+         }
+     }
+ 
++    // Now-playing data for pages (wallpaperRegisterMedia*Listener).
++    property var _media: ({})
++    function pushMedia(kind, event) {
++        _media[kind] = event;
++        if (webobj.loaded)
++            web.runJavaScript("window.__wekMedia&&__wekMedia(" + JSON.stringify(kind) + "," + JSON.stringify(event) + ")");
++    }
++    MprisMonitor {
++        Component.onCompleted: engage()
++        onMediaAvailableChanged: (available) => webItem.pushMedia("Status", { enabled: available })
++        onPlaybackStateChanged: (state) => webItem.pushMedia("Playback", { state: state })
++        onTimelineChanged: (position, duration, state) => webItem.pushMedia("Timeline", { position: position, duration: duration })
++        onPropertiesChanged: (title, artist, albumTitle, albumArtist, genres, duration) => webItem.pushMedia("Properties", {
++            title: title, artist: artist, subTitle: "", albumTitle: albumTitle, albumArtist: albumArtist,
++            genres: genres, contentType: "music" })
++        onThumbnailChanged: (has, colors, image) => {
++            const css = (i) => has ? Qt.rgba(colors[i * 3], colors[i * 3 + 1], colors[i * 3 + 2], 1).toString() : "";
++            webItem.pushMedia("Thumbnail", { thumbnail: has ? imageDataUrl(image) : "", primaryColor: css(0),
++                secondaryColor: css(1), tertiaryColor: css(2), textColor: css(3), highContrastColor: css(4) });
++        }
++    }
++
+     SafeWallpaperBridge {
+         id: webobj
+         WebChannel.id: "wpeQml"
+         onLoadedChanged: {
+             if (!loaded) return;  // only react to false->true (lifecycle thaws are silent)
++            for (const kind in webItem._media) webItem.pushMedia(kind, webItem._media[kind]);
+             if (!webobj.generalProperties || Object.keys(webobj.generalProperties).length === 0)
+                 webobjCtl.pushGeneralProperties({fps: 24});
+             var wpDir = Common.urlNative(webItem.source.toString());
+@@ -341,7 +364,14 @@ Item {
+     WebEngineView {
+     //WebView {
+         id: web
+-        anchors.fill: parent
++        // A bigger page at the same zoom factor keeps its layout, so this is a
++        // plain magnification.
++        property vector3d view: background.view
++        width: parent.width * view.z
++        height: parent.height * view.z
++        x: (parent.width - width) / 2 + view.x * parent.width
++        y: (parent.height - height) / 2 + view.y * parent.height
++        zoomFactor: Math.max(0.25, Math.min(5, view.z))
+         enabled: true
+         audioMuted: background.mute
+         activeFocusOnPress: false
+@@ -487,32 +517,29 @@ Item {
+                 {
+                     worldId: WebEngineScript.MainWorld,
+                     injectionPoint: WebEngineScript.Deferred,
+-                    // Audio listener + QWebChannel + channel init.
++                    // QWebChannel + channel init.
+                     name: "WallpaperEngineInit",
+                     sourceCode: `
+-                        // Audio listener registration (available for wallpapers that
+-                        // call wallpaperRegisterAudioListener before QWebChannel connects)
+-                        window.wallpaperRegisterAudioListener = function(listener) {
+-                            if(window.wpeQml)
+-                                window.wpeQml.sigAudio.connect(listener);
+-                            else
+-                                window.wallpaperRAed = listener;
+-                        };
+                     ` + webItem.qwebChannelJs + `
+                         console.log('[WEK] Deferred script running, QWebChannel=' + typeof QWebChannel);
+                         new QWebChannel(qt.webChannelTransport, function(channel) {
+                             console.log('[WEK] QWebChannel connected');
+                             window.wpeQml = channel.objects.wpeQml;
+                             var wpeQml = window.wpeQml;
+-                            var propertyListener = window.wallpaperPropertyListener;
+                             if(window.wallpaperRAed)
+                                 wpeQml.sigAudio.connect(window.wallpaperRAed);
+-                            if(propertyListener) {
+-                                if(propertyListener.applyGeneralProperties)
+-                                    wpeQml.sigGeneralProperties.connect(propertyListener.applyGeneralProperties);
+-                                if(propertyListener.applyUserProperties)
+-                                    wpeQml.sigUserProperties.connect(propertyListener.applyUserProperties);
++                            // Called as methods: some wallpapers rely on \`this\`.
++                            function apply(name, props) {
++                                var l = window.wallpaperPropertyListener;
++                                if(l && l[name] && props && Object.keys(props).length)
++                                    l[name](props);
+                             }
++                            wpeQml.sigGeneralProperties.connect(function(p) { apply('applyGeneralProperties', p); });
++                            wpeQml.sigUserProperties.connect(function(p) { apply('applyUserProperties', p); });
++                            // QML usually pushes the values before this handshake
++                            // finishes, so those signals are already gone.
++                            apply('applyGeneralProperties', wpeQml.generalProperties);
++                            apply('applyUserProperties', wpeQml.userProperties);
+                             // No more wpeQml.loaded = true — the QML side now drives
+                             // init via setLoaded(true) on LoadSucceededStatus, fired
+                             // from QtWebView.qml's onLoadingChanged handler. Wallpapers
+@@ -591,6 +618,7 @@ Item {
+     function freezeOptions() {
+         userPropsJson = userPropsJson;
+         web.audioMuted = web.audioMuted;
++        web.view = web.view;
+     }
+     function getMouseTarget() {
+         web.activeFocusOnPress = true;
+diff --git a/plugin/contents/ui/backend/Scene.qml b/plugin/contents/ui/backend/Scene.qml
+index bb7b6cb..b66d1a8 100644
+--- a/plugin/contents/ui/backend/Scene.qml
++++ b/plugin/contents/ui/backend/Scene.qml
+@@ -104,6 +104,7 @@ Item{
+         presentMode: background.presentMode
+         muted: background.mute
+         speed: background.speed
++        view: background.view
+         assets: sceneItem.assets
+         userProperties: sceneItem.userPropsJson
+         hdrOutput: background.hdrOutput
+@@ -264,6 +265,7 @@ Item{
+     // options this one is showing instead of following them.
+     function freezeOptions() {
+         displayMode = displayMode;
++        player.view = player.view;
+         userPropsJson = userPropsJson;
+         player.speed = player.speed;
+         player.postprocessingOverride = player.postprocessingOverride;
+diff --git a/plugin/contents/ui/js/layout.mjs b/plugin/contents/ui/js/layout.mjs
+index 535c6eb..b34a852 100644
+--- a/plugin/contents/ui/js/layout.mjs
++++ b/plugin/contents/ui/js/layout.mjs
+@@ -15,6 +15,15 @@ export function letterboxSize(isAspect, nativeAspectRatio, parentW, parentH) {
+         : { width: parentH * nativeAspectRatio, height: parentH };
+ }
+ 
++// Size a video is drawn at before zooming: covering the screen or fitting inside
++// it. An unknown aspect ratio (0) counts as the screen's own.
++export function videoSize(isCrop, aspect, screenW, screenH) {
++    if (!(aspect > 0)) return { width: screenW, height: screenH };
++    return (aspect > screenW / screenH) === isCrop
++        ? { width: screenH * aspect, height: screenH }
++        : { width: screenW, height: screenW / aspect };
++}
++
+ // Choose the renderer fill mode so the renderer NEVER paints its own opaque
+ // bars in Keep-Aspect mode. When the native aspect is known the item is already
+ // sized to that aspect, so STRETCH fills it exactly (zero padding) and the bars
+diff --git a/plugin/contents/ui/main.qml b/plugin/contents/ui/main.qml
+index b41c7ae..9331cdf 100644
+--- a/plugin/contents/ui/main.qml
++++ b/plugin/contents/ui/main.qml
+@@ -87,6 +87,9 @@ Rectangle {
+         return def;
+     }
+ 
++    // Placement on the screen, per wallpaper: x, y (fractions of the screen) and zoom.
++    property vector3d view: Qt.vector3d(get_opt_value('view_x', 0), get_opt_value('view_y', 0),
++                                        Math.max(0.1, get_opt_value('view_zoom', 1)))
+     property int    displayMode: get_opt_value('display_mode', wallpaper.configuration.DisplayMode)
+     property string backgroundColor: get_opt_value('background_color', wallpaper.configuration.BackgroundColor)
+     property bool   mute: get_opt_value('mute_audio', wallpaper.configuration.MuteAudio)
+diff --git a/src/MouseGrabber.cpp b/src/MouseGrabber.cpp
+index 2722bba..75c897a 100644
+--- a/src/MouseGrabber.cpp
++++ b/src/MouseGrabber.cpp
+@@ -4,13 +4,13 @@
+ #include <QCoreApplication>
+ #include <QHoverEvent>
+ #include <QMouseEvent>
++#include <QQuickWindow>
+ #include <QtGlobal>
+ 
+ using namespace wekde;
+ 
+ MouseGrabber::MouseGrabber(QQuickItem* parent): QQuickItem(parent) {
+     setAcceptedMouseButtons(Qt::LeftButton);
+-    setAcceptHoverEvents(true);
+     watchParent();
+ }
+ 
+@@ -90,6 +90,11 @@ void MouseGrabber::watchParent() {
+ 
+ void MouseGrabber::itemChange(ItemChange change, const ItemChangeData& value) {
+     QQuickItem::itemChange(change, value);
++    if (change == ItemSceneChange) {
++        if (m_watchedWindow) m_watchedWindow->removeEventFilter(this);
++        m_watchedWindow = value.window;
++        if (m_watchedWindow) m_watchedWindow->installEventFilter(this);
++    }
+     // watchParent() returns early unless the parent changed, so checking on
+     // every change is cheap and needs no filter on the change type.
+     watchParent();
+@@ -100,7 +105,19 @@ void MouseGrabber::itemChange(ItemChange change, const ItemChangeData& value) {
+ // parent, which sits in front of us at z:-1) takes the grab and we never see
+ // press/move/release. Mirror the parent's mouse stream to the target instead,
+ // and never consume it: the desktop keeps its focus and edit-mode handling.
++//
++// Hover is worse: the folder view covers the whole desktop and accepts it, so
++// it never reaches items behind. Read the pointer from the window instead.
+ bool MouseGrabber::eventFilter(QObject* obj, QEvent* event) {
++    if (obj == m_watchedWindow && event->type() == QEvent::MouseMove) {
++        auto* me = static_cast<QMouseEvent*>(event);
++        if (me->buttons() == Qt::NoButton) {
++            const QPointF pos = mapFromScene(me->scenePosition());
++            QHoverEvent   hover(QEvent::HoverMove, pos, me->globalPosition(), pos, me->modifiers());
++            hoverMoveEvent(&hover);
++        }
++        return false;
++    }
+     if (obj != m_watchedParent) return false;
+     switch (event->type()) {
+     case QEvent::MouseButtonPress: {
+diff --git a/src/MouseGrabber.hpp b/src/MouseGrabber.hpp
+index 61f6cd3..8b358cc 100644
+--- a/src/MouseGrabber.hpp
++++ b/src/MouseGrabber.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include <QQuickItem>
++#include <QQuickWindow>
+ #include <QEvent>
+ #include <QMouseEvent>
+ #include <QHoverEvent>
+@@ -46,6 +47,7 @@ private:
+     void sendHoverEvent(QHoverEvent*);
+     bool consumeParentForwarded(const QMouseEvent*);
+     bool m_forceCapture { false };
++    QPointer<QQuickWindow> m_watchedWindow;
+     // Parent we observe for presses that never reach us (see eventFilter).
+     QPointer<QQuickItem> m_watchedParent;
+     // The press the parent filter already forwarded, so the
+diff --git a/src/MprisMonitor.cpp b/src/MprisMonitor.cpp
+index f3bed8a..78521af 100644
+--- a/src/MprisMonitor.cpp
++++ b/src/MprisMonitor.cpp
+@@ -1,5 +1,6 @@
+ #include "MprisMonitor.hpp"
+ 
++#include <QBuffer>
+ #include <QDBusInterface>
+ #include <QDBusObjectPath>
+ #include <QDBusMessage>
+@@ -558,6 +559,15 @@ void MprisMonitor::onArtDownloaded() {
+     });
+ }
+ 
++QString MprisMonitor::imageDataUrl(const QImage& image) {
++    if (image.isNull()) return {};
++    QByteArray png;
++    QBuffer    buffer(&png);
++    buffer.open(QIODevice::WriteOnly);
++    image.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(&buffer, "PNG");
++    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
++}
++
+ QVariantList wekde::extractDominantColors(const QImage& img) {
+     // Scale to 16x16 for fast color extraction
+     QImage small = img.scaled(16, 16, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+diff --git a/src/MprisMonitor.hpp b/src/MprisMonitor.hpp
+index 656c508..5dcc10e 100644
+--- a/src/MprisMonitor.hpp
++++ b/src/MprisMonitor.hpp
+@@ -142,6 +142,9 @@ public:
+     // Idempotent.
+     Q_INVOKABLE void engage() { ensureEngaged(); }
+ 
++    // Cover art as a data: URL, the form the web wallpaper API hands to pages.
++    Q_INVOKABLE static QString imageDataUrl(const QImage& image);
++
+ signals:
+     void playbackStateChanged(int state); // 0=stopped, 1=playing, 2=paused
+     // `duration` carries the most recent known track length so SceneScript
+diff --git a/src/WebPageShim.h b/src/WebPageShim.h
+index d60093f..9f6f58f 100644
+--- a/src/WebPageShim.h
++++ b/src/WebPageShim.h
+@@ -62,7 +62,24 @@ inline QString pageShimSource() {
+         "history.pushState=function(){"
+         "try{return oP.apply(this,arguments)}"
+         "catch(e){if(e.name!=='SecurityError')throw e}"
+-        "}"
++        "};"
++        // Wallpapers call this while they load, before QWebChannel connects;
++        // QtWebView.qml connects a listener left in wallpaperRAed later.
++        "window.wallpaperRegisterAudioListener=function(l){"
++        "if(window.wpeQml)window.wpeQml.sigAudio.connect(l);else window.wallpaperRAed=l;"
++        "};"
++        // Now-playing API. QtWebView.qml pushes with __wekMedia(); the last event
++        // of each kind is replayed to a listener that registers afterwards.
++        "var mL={},mE={};"
++        "window.wallpaperMediaIntegration="
++        "{PLAYBACK_STOPPED:0,PLAYBACK_PLAYING:1,PLAYBACK_PAUSED:2};"
++        "['Status','Properties','Thumbnail','Playback','Timeline'].forEach(function(k){"
++        "window['wallpaperRegisterMedia'+k+'Listener']=function(l){"
++        "(mL[k]=mL[k]||[]).push(l);if(mE[k])l(mE[k]);"
++        "};});"
++        "window.__wekMedia=function(k,e){mE[k]=e;"
++        "(mL[k]||[]).forEach(function(l){try{l(e)}catch(x){console.error(x)}});"
++        "};"
+         "})();");
+ }
+ 

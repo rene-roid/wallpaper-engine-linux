@@ -1,0 +1,120 @@
+diff --git a/glslang/MachineIndependent/Intermediate.cpp b/glslang/MachineIndependent/Intermediate.cpp
+index 68e57e3..c5f4f4c 100644
+--- a/glslang/MachineIndependent/Intermediate.cpp
++++ b/glslang/MachineIndependent/Intermediate.cpp
+@@ -52,6 +52,8 @@
+ 
+ namespace glslang {
+ 
++bool weHlslShapes = false;
++
+ ////////////////////////////////////////////////////////////////////////////
+ //
+ // First set of functions are to help build the intermediate representation.
+@@ -847,6 +849,17 @@ TIntermTyped* TIntermediate::addConversion(TOperator op, const TType& type, TInt
+     if (type.isArray() || node->getType().isArray())
+         return nullptr;
+ 
++    if (weHlslShapes && (op == EOpAssign || op == EOpReturn || op == EOpFunctionCall) &&
++        type.isScalarOrVector() && node->getType().isScalarOrVector() &&
++        type.getVectorSize() != node->getVectorSize()) {
++        TType sameShape(type.getBasicType(), EvqTemporary, node->getVectorSize());
++        node = addConversion(op, sameShape, node);
++        if (node == nullptr)
++            return nullptr;
++        TType target(type.getBasicType(), EvqTemporary, type.getVectorSize());
++        return addShapeConversion(target, node);
++    }
++
+     // Reject implicit conversions to cooperative matrix types
+     if (node->getType().isCoopMat() &&
+         op != EOpConstructCooperativeMatrixNV &&
+@@ -1035,13 +1048,8 @@ TIntermTyped* TIntermediate::addConversion(TOperator op, const TType& type, TInt
+ TIntermTyped* TIntermediate::addUniShapeConversion(TOperator op, const TType& type, TIntermTyped* node)
+ {
+     // some source languages don't do this
+-    switch (getSource()) {
+-    case EShSourceHlsl:
+-        break;
+-    case EShSourceGlsl:
+-    default:
++    if (getSource() != EShSourceHlsl && !weHlslShapes)
+         return node;
+-    }
+ 
+     // some operations don't do this
+     switch (op) {
+@@ -1088,13 +1096,8 @@ TIntermTyped* TIntermediate::addUniShapeConversion(TOperator op, const TType& ty
+ void TIntermediate::addBiShapeConversion(TOperator op, TIntermTyped*& lhsNode, TIntermTyped*& rhsNode)
+ {
+     // some source languages don't do this
+-    switch (getSource()) {
+-    case EShSourceHlsl:
+-        break;
+-    case EShSourceGlsl:
+-    default:
++    if (getSource() != EShSourceHlsl && !weHlslShapes)
+         return;
+-    }
+ 
+     // some operations don't do this
+     // 'break' will mean attempt bidirectional conversion
+@@ -1447,7 +1450,7 @@ bool TIntermediate::canImplicitlyPromote(TBasicType from, TBasicType to, TOperat
+ 
+     // TODO: Move more policies into language-specific handlers.
+     // Some languages allow more general (or potentially, more specific) conversions under some conditions.
+-    if (getSource() == EShSourceHlsl) {
++    if (getSource() == EShSourceHlsl || weHlslShapes) {
+         const bool fromConvertable = (from == EbtFloat || from == EbtDouble || from == EbtInt || from == EbtUint || from == EbtBool);
+         const bool toConvertable = (to == EbtFloat || to == EbtDouble || to == EbtInt || to == EbtUint || to == EbtBool);
+ 
+@@ -1478,6 +1481,9 @@ bool TIntermediate::canImplicitlyPromote(TBasicType from, TBasicType to, TOperat
+         }
+     }
+ 
++    if (weHlslShapes && from == EbtBool && (to == EbtInt || to == EbtUint || to == EbtFloat))
++        return true;
++
+     if (getSource() == EShSourceHlsl) {
+         // HLSL
+         if (from == EbtBool && (to == EbtInt || to == EbtUint || to == EbtFloat))
+diff --git a/glslang/MachineIndependent/ParseHelper.cpp b/glslang/MachineIndependent/ParseHelper.cpp
+index 658ca42..c6c577b 100644
+--- a/glslang/MachineIndependent/ParseHelper.cpp
++++ b/glslang/MachineIndependent/ParseHelper.cpp
+@@ -8419,6 +8419,9 @@ const TFunction* TParseContext::findFunction400(const TSourceLoc& loc, const TFu
+         }
+         if (TType::vectorAndLongVectorMatch(from, to))
+             return true;
++        if (weHlslShapes && ! builtIn && from.isScalarOrVector() && to.isScalarOrVector() &&
++            (from.getVectorSize() >= to.getVectorSize() || from.isScalar()))
++            return intermediate.canImplicitlyPromote(from.getBasicType(), to.getBasicType(), EOpFunctionCall);
+         if (from.isArray() || to.isArray() || ! from.sameElementShape(to))
+             return false;
+         if (from.isCoopMat() && to.isCoopMat())
+@@ -8539,6 +8542,9 @@ const TFunction* TParseContext::findFunctionExplicitTypes(const TSourceLoc& loc,
+         }
+         if (TType::vectorAndLongVectorMatch(from, to))
+             return true;
++        if (weHlslShapes && ! builtIn && from.isScalarOrVector() && to.isScalarOrVector() &&
++            (from.getVectorSize() >= to.getVectorSize() || from.isScalar()))
++            return intermediate.canImplicitlyPromote(from.getBasicType(), to.getBasicType(), EOpFunctionCall);
+         if (from.isArray() || to.isArray() || ! from.sameElementShape(to))
+             return false;
+         if (from.isCoopMat() && to.isCoopMat())
+diff --git a/glslang/MachineIndependent/localintermediate.h b/glslang/MachineIndependent/localintermediate.h
+index 209a724..80ab42e 100644
+--- a/glslang/MachineIndependent/localintermediate.h
++++ b/glslang/MachineIndependent/localintermediate.h
+@@ -298,6 +298,11 @@ private:
+ //
+ // Set of helper functions to help parse and build the tree.
+ //
++// Wallpaper Engine shaders are HLSL-flavoured GLSL: accept the implicit vector
++// truncation / scalar broadcast HLSL has. Only set while retrying a shader that
++// does not compile as strict GLSL; callers serialise compilation.
++extern bool weHlslShapes;
++
+ class TIntermediate {
+ public:
+     explicit TIntermediate(EShLanguage l, int v = 0, EProfile p = ENoProfile) :
